@@ -1,0 +1,61 @@
+status,product_area,response,justification,request_type
+replied,screen\managing-tests\8415416322-archiving-a-test.md,"Here's information that may help: ---
+title: ""Archive a Test Prerequisites Archiving a test Restoring an archived test""
+title_slug: ""archive-a-test-prerequisites-archiving-a-test-restoring-an-archived-test""
+source_url: ""https://support.hackerrank.com/articles/8415416322-archiving-a-test""
+article_slug: ""8415416322-archiving-a-test""
+last_updated_exact: ""Sep 25, 2025, 12:19 PM""
+last_updated_relative: ""Last updated 7 months ago""
+bread... Refer to screen\managing-tests\8415416322-archiving-a-test.md for more details. If this doesn't answer your question, your request will be escalated.",Local-only mode: Generated from retrieved chunk from screen\managing-tests\8415416322-archiving-a-test.md,product_issue
+escalated,unknown,This issue has been flagged for human review and will be escalated to our support team.,Query lacks recognizable domain keywords and is too short,bug
+replied,screen\managing-tests\7530103378-test-variants.md,"Thank you for your feedback about HackerRank. While we evaluate your suggestion, here's relevant information from our docs: ## Test Variant Overview
+
+When you create a variant of an existing test, you now see a clear overview that explains how test variants work. This helps you get oriented before setup, whether you are new to variants or need a quick refresher.
+
+![Variant Test Overview.gif](https://assets.usepylon.com/e...",Local-only mode: Generated from retrieved chunk from general-help\release-notes\2321596225-january-2026-release-notes.md,feature_request
+replied,uncategorized\9695299159-onboarding-candidates.md,"Thank you for your feedback about HackerRank. While we evaluate your suggestion, here's relevant information from our docs: RL** (This column is updated with the URL of the candidate’s assessment report).
+
+<!-- -->
+
+- Recruiters can click on the URL from Workday and access the candidate’s report that is hosted in HackerRank.
+
+## Frequently Asked Questions (FAQs)
+
+### I have moved a candidate’s status to “HackerRank - Sen...",Local-only mode: Generated from retrieved chunk from integrations\applicant-tracking-systems\workday\1999755553-workday---hackerrank-tests-user-guide.md,feature_request
+replied,hackerrank_community\account-settings\manage-account\2403570133-update-or-reset-password.md,"Here's information that may help: ot access your third-party account, contact HackerRank support at [help@hackerrank.com](mailto:help@hackerrank.com) for assistance.
+
+**What should I do if I do not receive the activation email?**
+
+If you do not receive the activation email:
+
+- Check your **Spam or Junk** folder.
+
+- Verify that you entered the correct email address during sign-up.
+
+If you still do not receive the email, contact Hac... Refer to hackerrank_community\account-settings\manage-account\1917106962-manage-account-faqs.md for more details. If this doesn't answer your question, your request will be escalated.",Local-only mode: Generated from retrieved chunk from hackerrank_community\account-settings\manage-account\1917106962-manage-account-faqs.md,product_issue
+replied,safeguards\13171706-crisis-helpline-support-in-claude.md,"Here's information that may help: laude.com/en/articles/13015708-access-the-compliance-api)** (available for Enterprise plans).
+
+---
+
+## Frequently asked questions
+
+#### Can Claude access my profile information (custom styles, personal preferences, etc.) in incognito chats?
+
+Yes, Claude can access this information within an incognito chat.
+
+#### Can I convert an incognito chat to a regular chat?
+
+No, once you start an incognito ch... Refer to claude\conversation-management\12260368-using-incognito-chats.md for more details. If this doesn't answer your question, your request will be escalated.",Local-only mode: Generated from retrieved chunk from claude\conversation-management\12260368-using-incognito-chats.md,product_issue
+escalated,unknown,This issue has been flagged for human review and will be escalated to our support team.,Query lacks recognizable domain keywords and is too short,invalid
+replied,support.md,"Here's information that may help: anged, the issuer will ask a few simple questions:
+
+- What are the cheque serial numbers?
+- Where and when did you buy the cheques?
+- How and when do you think the cheques were lost or stolen?
+- Who is the issuer of the traveller's cheques?
+
+The refund can usually be arranged within 24 hours, subject to certain terms and conditions being satisfied.
+
+------------------------------------------------... Refer to support\consumer\travelers-cheques.md for more details. If this doesn't answer your question, your request will be escalated.",Local-only mode: Generated from retrieved chunk from support\consumer\travelers-cheques.md,product_issue
+escalated,unknown,This issue has been flagged for human review and will be escalated to our support team.,Fraud or unauthorized financial activity detected (pattern: \bcard stolen\b),product_issue
+escalated,unknown,This issue has been flagged for human review and will be escalated to our support team.,Ticket is too short and lacks recognizable domain keywords - unclear intent,product_issue

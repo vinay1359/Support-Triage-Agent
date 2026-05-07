@@ -1,0 +1,368 @@
+"""
+Stage 5: Main Entry Point
+
+Command-line interface and batch processing orchestration.
+
+Key Features:
+- Comprehensive CLI with subcommands for indexing, batch processing, single ticket testing
+- Progress tracking with rich terminal output
+- Incremental CSV writing for fault tolerance (saves every 10 tickets)
+- Detailed summary statistics and reporting
+- Support for both sample and full dataset processing
+- Automatic API key detection and provider selection
+
+This module serves as the primary user interface, coordinating between
+index building, ticket processing, and result output. Implements defensive
+programming with incremental saves to prevent data loss during long batch runs.
+"""
+
+import os
+import sys
+import argparse
+from pathlib import Path
+from typing import Optional
+from datetime import datetime
+
+import pandas as pd
+from tqdm import tqdm
+from dotenv import load_dotenv
+
+# Rich for beautiful terminal output
+from rich.console import Console
+from rich.panel import Panel
+from rich.text import Text
+from rich.table import Table
+from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
+
+# Import our modules
+from indexer import ContextualIndexer
+from agent import TriageAgent
+
+# Initialize Rich console
+console = Console()
+
+
+def print_banner():
+    """Print application banner at startup."""
+    banner_text = Text()
+    banner_text.append("Support Triage Agent", style="bold cyan")
+    banner_text.append("\n", style="bold")
+    banner_text.append("Multi-Domain Support Ticket Intelligence", style="dim")
+    
+    console.print(Panel(
+        banner_text,
+        border_style="cyan",
+        subtitle="Supports: Claude, OpenAI, Gemini, or Local (No API)"
+    ))
+    console.print()
+
+
+def check_api_key() -> bool:
+    """Check if at least one LLM API key is configured."""
+    has_claude = os.environ.get("ANTHROPIC_API_KEY")
+    has_openai = os.environ.get("OPENAI_API_KEY")
+    has_gemini = os.environ.get("GEMINI_API_KEY")
+
+    if not any([has_claude, has_openai, has_gemini]):
+        console.print("[bold red]Error: No LLM API key found![/bold red]")
+        console.print("\nSet at least one of these environment variables:")
+        console.print("  [dim]ANTHROPIC_API_KEY[/dim] - Claude (most reliable)")
+        console.print("  [dim]OPENAI_API_KEY[/dim] - GPT-4/GPT-3.5")
+        console.print("  [dim]GEMINI_API_KEY[/dim] - Gemini (free tier available)")
+        console.print("\nGet free keys:")
+        console.print("  Claude: [cyan]https://console.anthropic.com/[/cyan]")
+        console.print("  OpenAI: [cyan]https://platform.openai.com/api-keys[/cyan]")
+        console.print("  Gemini: [cyan]https://aistudio.google.com/app/apikey[/cyan]")
+        console.print("\nOr use [bold]--no-context[/bold] to skip LLM (runs locally)")
+        return False
+    return True
+
+
+def run_indexer(force: bool = False, skip_context: bool = False, provider: str = None):
+    """Build or rebuild the search index."""
+    if skip_context:
+        console.print("[bold cyan]Building Search Index (without context generation)...[/bold cyan]")
+        console.print("Using raw chunks. Remove --no-context to enable LLM context generation.\n")
+    else:
+        provider_str = f" using {provider}" if provider else " (auto-select)"
+        console.print(f"[bold cyan]Building Search Index{provider_str}...[/bold cyan]")
+        console.print("Supports: Claude, OpenAI, Gemini (with fallback to no-context)\n")
+
+    try:
+        indexer = ContextualIndexer(skip_context=skip_context, preferred_provider=provider)
+        collection, bm25, documents = indexer.build_index(force_rebuild=force)
+
+        console.print("\n[bold green]Index built successfully[/bold green]")
+        console.print(f"[dim]Total chunks: {len(documents)}[/dim]")
+        if indexer.llm_provider:
+            console.print(f"[dim]LLM Provider: {indexer.llm_provider.get_provider_name()}[/dim]")
+
+    except Exception as e:
+        console.print(f"[bold red]Index build failed: {e}[/bold red]")
+        sys.exit(1)
+
+
+def process_csv(input_path: str, 
+                output_path: str,
+                sample_mode: bool = False,
+                no_context: bool = False):
+    """
+    Process a CSV file of support tickets.
+    
+    Args:
+        input_path: Path to input CSV
+        output_path: Path to output CSV
+        sample_mode: Whether processing sample file (for display)
+    """
+    console.print(f"[bold cyan]Processing tickets from: {input_path}[/bold cyan]\n")
+    
+    # Check if input exists
+    if not Path(input_path).exists():
+        console.print(f"[bold red]Error: Input file not found: {input_path}[/bold red]")
+        sys.exit(1)
+    
+    # Read input CSV
+    try:
+        df = pd.read_csv(input_path)
+        total = len(df)
+        console.print(f"Loaded {total} tickets\n")
+    except Exception as e:
+        console.print(f"[bold red]Error reading CSV: {e}[/bold red]")
+        sys.exit(1)
+    
+    # Initialize agent
+    try:
+        agent = TriageAgent(no_context=no_context)
+    except Exception as e:
+        console.print(f"[bold red]Error initializing agent: {e}[/bold red]")
+        sys.exit(1)
+    
+    # Prepare results storage
+    results = []
+    stats = {
+        'total': 0,
+        'replied': 0,
+        'escalated': 0,
+        'invalid': 0,
+        'errors': 0
+    }
+    
+    # Process with progress bar
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[bold blue]{task.fields[ticket_info]}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console
+    ) as progress:
+        
+        task = progress.add_task(
+            "[cyan]Processing tickets...",
+            total=total,
+            ticket_info="Starting..."
+        )
+        
+        for idx, row in df.iterrows():
+            # Get ticket info
+            issue = str(row.get('Issue', '')) if pd.notna(row.get('Issue')) else ''
+            subject = str(row.get('Subject', '')) if pd.notna(row.get('Subject')) else ''
+            company = str(row.get('Company', 'None')) if pd.notna(row.get('Company')) else 'None'
+            
+            # Update progress description
+            preview = (issue[:60] + "...") if len(issue) > 60 else issue
+            preview = preview.replace("[", "").replace("]", "")  # Clean for rich
+            progress.update(task, ticket_info=f"[{idx+1}/{total}] {preview}")
+            
+            # Process ticket
+            try:
+                result = agent.process_ticket(issue, subject, company)
+                
+                # Update stats
+                stats['total'] += 1
+                if result['status'] == 'replied':
+                    stats['replied'] += 1
+                else:
+                    stats['escalated'] += 1
+                
+                if result['request_type'] == 'invalid':
+                    stats['invalid'] += 1
+                
+            except Exception as e:
+                # Handle errors gracefully
+                stats['total'] += 1
+                stats['errors'] += 1
+                stats['escalated'] += 1
+                
+                result = {
+                    'status': 'escalated',
+                    'product_area': 'unknown',
+                    'response': 'Processing error',
+                    'justification': f'Agent error: {str(e)[:100]}',
+                    'request_type': 'invalid'
+                }
+                console.print(f"[yellow]Warning: Error processing ticket {idx+1}: {e}[/yellow]")
+            
+            # Store result
+            results.append(result)
+            
+            # Incremental write every 10 tickets
+            if (idx + 1) % 10 == 0 or idx == total - 1:
+                output_df = pd.DataFrame(results)
+                output_df.to_csv(output_path, index=False)
+            
+            progress.advance(task)
+    
+    # Print summary
+    console.print("\n")
+    print_summary(stats)
+    
+    console.print(f"\n[bold green]Output written to: {output_path}[/bold green]")
+
+
+def print_summary(stats: dict):
+    """Print a summary table of processing results."""
+    table = Table(title="Processing Summary", border_style="cyan")
+    
+    table.add_column("Metric", style="bold")
+    table.add_column("Count", justify="right")
+    table.add_column("Percentage", justify="right")
+    
+    total = stats['total']
+    if total > 0:
+        table.add_row("Total Tickets", str(total), "100%")
+        table.add_row(
+            "Replied", 
+            str(stats['replied']), 
+            f"{stats['replied']/total*100:.1f}%"
+        )
+        table.add_row(
+            "Escalated", 
+            str(stats['escalated']), 
+            f"{stats['escalated']/total*100:.1f}%"
+        )
+        table.add_row(
+            "Invalid", 
+            str(stats['invalid']), 
+            f"{stats['invalid']/total*100:.1f}%"
+        )
+        if stats['errors'] > 0:
+            table.add_row(
+                "Errors", 
+                str(stats['errors']), 
+                f"{stats['errors']/total*100:.1f}%",
+                style="red"
+            )
+    
+    console.print(table)
+
+
+def process_single_ticket(ticket_text: str, no_context: bool = False):
+    """Process a single ticket from command line."""
+    console.print(f"[bold cyan]Processing single ticket:[/bold cyan]\n")
+    console.print(f"[dim]{ticket_text[:100]}...[/dim]\n")
+    
+    try:
+        agent = TriageAgent(no_context=no_context)
+        result = agent.process_ticket(ticket_text, "", "None")
+        
+        # Print result in a nice panel
+        result_text = Text()
+        result_text.append(f"Status: ", style="bold")
+        status_color = "green" if result['status'] == 'replied' else "yellow"
+        result_text.append(f"{result['status']}\n", style=f"bold {status_color}")
+        
+        result_text.append(f"Product Area: ", style="bold")
+        result_text.append(f"{result['product_area']}\n", style="cyan")
+        
+        result_text.append(f"Request Type: ", style="bold")
+        result_text.append(f"{result['request_type']}\n", style="cyan")
+        
+        result_text.append(f"\nResponse:\n", style="bold")
+        result_text.append(result['response'])
+        
+        result_text.append(f"\n\nJustification: ", style="bold dim")
+        result_text.append(result['justification'], style="dim")
+        
+        console.print(Panel(result_text, border_style="cyan", title="Result"))
+        
+    except Exception as e:
+        console.print(f"[bold red]Error: {e}[/bold red]")
+        sys.exit(1)
+
+
+def main():
+    """Main entry point."""
+    # Load environment variables
+    load_dotenv()
+    
+    # Parse arguments
+    parser = argparse.ArgumentParser(
+        description="Support Triage Agent - Multi-domain ticket intelligence",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python main.py --index              # Build the search index
+  python main.py --sample             # Process sample tickets
+  python main.py --run                # Process all tickets
+  python main.py --ticket "Help me"   # Test single ticket
+        """
+    )
+    
+    parser.add_argument("--index", action="store_true",
+                       help="Build/rebuild the search index")
+    parser.add_argument("--force", action="store_true",
+                       help="Force rebuild even if index exists")
+    parser.add_argument("--no-context", action="store_true",
+                       help="Skip LLM context generation during indexing (saves API calls)")
+    parser.add_argument("--provider", choices=["claude", "openai", "gemini", "auto"],
+                       default="auto", help="Preferred LLM provider for context generation (default: auto)")
+    parser.add_argument("--run", action="store_true",
+                       help="Process all tickets from support_tickets.csv")
+    parser.add_argument("--sample", action="store_true",
+                       help="Process sample tickets (for testing)")
+    parser.add_argument("--ticket", type=str,
+                       help="Process a single ticket text")
+    parser.add_argument("--input", type=str,
+                       default="../support_tickets/support_tickets.csv",
+                       help="Input CSV path (default: ../support_tickets/support_tickets.csv)")
+    parser.add_argument("--output", type=str,
+                       default="../support_tickets/output.csv",
+                       help="Output CSV path (default: ../support_tickets/output.csv)")
+    
+    args = parser.parse_args()
+    
+    # Print banner
+    print_banner()
+    
+    # If no arguments, show help
+    if not any([args.index, args.run, args.sample, args.ticket]):
+        parser.print_help()
+        sys.exit(0)
+    
+    # Check API key for operations that need it
+    # Skip check when --no-context is used (runs locally without LLM)
+    needs_api_key = not args.no_context and (args.run or args.sample or args.ticket or (args.index and not args.force))
+    
+    if needs_api_key:
+        if not check_api_key():
+            sys.exit(1)
+    
+    # Execute requested operation
+    if args.index:
+        provider = None if args.provider == "auto" else args.provider
+        run_indexer(force=args.force, skip_context=args.no_context, provider=provider)
+    
+    elif args.run:
+        process_csv(args.input, args.output, no_context=args.no_context)
+    
+    elif args.sample:
+        sample_input = "../support_tickets/sample_support_tickets.csv"
+        sample_output = "../support_tickets/sample_output.csv"
+        process_csv(sample_input, sample_output, sample_mode=True, no_context=args.no_context)
+    
+    elif args.ticket:
+        process_single_ticket(args.ticket, no_context=args.no_context)
+
+
+if __name__ == "__main__":
+    main()
