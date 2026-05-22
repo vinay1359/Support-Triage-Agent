@@ -42,6 +42,22 @@ from agent import TriageAgent
 console = Console()
 
 
+CSV_FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def sanitize_csv_cell(value):
+    """Prevent spreadsheet apps from interpreting exported text as formulas."""
+    if isinstance(value, str) and value.startswith(CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+def sanitize_output_rows(results: list) -> pd.DataFrame:
+    """Build a CSV-safe DataFrame from result rows."""
+    output_df = pd.DataFrame(results)
+    return output_df.apply(lambda column: column.map(sanitize_csv_cell))
+
+
 def print_banner():
     """Print application banner at startup."""
     banner_text = Text()
@@ -52,7 +68,7 @@ def print_banner():
     console.print(Panel(
         banner_text,
         border_style="cyan",
-        subtitle="Supports: Claude, OpenAI, Gemini, or Local (No API)"
+        subtitle="Supports: Claude, Groq, OpenRouter, Gemini, OpenAI, or Local (No API)"
     ))
     console.print()
 
@@ -60,19 +76,25 @@ def print_banner():
 def check_api_key() -> bool:
     """Check if at least one LLM API key is configured."""
     has_claude = os.environ.get("ANTHROPIC_API_KEY")
+    has_groq = os.environ.get("GROQ_API_KEY")
+    has_openrouter = os.environ.get("OPENROUTER_API_KEY")
     has_openai = os.environ.get("OPENAI_API_KEY")
     has_gemini = os.environ.get("GEMINI_API_KEY")
 
-    if not any([has_claude, has_openai, has_gemini]):
+    if not any([has_claude, has_groq, has_openrouter, has_openai, has_gemini]):
         console.print("[bold red]Error: No LLM API key found![/bold red]")
         console.print("\nSet at least one of these environment variables:")
         console.print("  [dim]ANTHROPIC_API_KEY[/dim] - Claude (most reliable)")
-        console.print("  [dim]OPENAI_API_KEY[/dim] - GPT-4/GPT-3.5")
+        console.print("  [dim]GROQ_API_KEY[/dim] - Groq (free tier available)")
+        console.print("  [dim]OPENROUTER_API_KEY[/dim] - OpenRouter (free/community models available)")
         console.print("  [dim]GEMINI_API_KEY[/dim] - Gemini (free tier available)")
+        console.print("  [dim]OPENAI_API_KEY[/dim] - GPT-4/GPT-3.5")
         console.print("\nGet free keys:")
         console.print("  Claude: [cyan]https://console.anthropic.com/[/cyan]")
-        console.print("  OpenAI: [cyan]https://platform.openai.com/api-keys[/cyan]")
+        console.print("  Groq: [cyan]https://console.groq.com/keys[/cyan]")
+        console.print("  OpenRouter: [cyan]https://openrouter.ai/keys[/cyan]")
         console.print("  Gemini: [cyan]https://aistudio.google.com/app/apikey[/cyan]")
+        console.print("  OpenAI: [cyan]https://platform.openai.com/api-keys[/cyan]")
         console.print("\nOr use [bold]--no-context[/bold] to skip LLM (runs locally)")
         return False
     return True
@@ -86,7 +108,7 @@ def run_indexer(force: bool = False, skip_context: bool = False, provider: str =
     else:
         provider_str = f" using {provider}" if provider else " (auto-select)"
         console.print(f"[bold cyan]Building Search Index{provider_str}...[/bold cyan]")
-        console.print("Supports: Claude, OpenAI, Gemini (with fallback to no-context)\n")
+        console.print("Supports: Claude, Groq, OpenRouter, Gemini, OpenAI (with fallback to no-context)\n")
 
     try:
         indexer = ContextualIndexer(skip_context=skip_context, preferred_provider=provider)
@@ -105,7 +127,8 @@ def run_indexer(force: bool = False, skip_context: bool = False, provider: str =
 def process_csv(input_path: str, 
                 output_path: str,
                 sample_mode: bool = False,
-                no_context: bool = False):
+                no_context: bool = False,
+                provider: str = None):
     """
     Process a CSV file of support tickets.
     
@@ -132,7 +155,7 @@ def process_csv(input_path: str,
     
     # Initialize agent
     try:
-        agent = TriageAgent(no_context=no_context)
+        agent = TriageAgent(no_context=no_context, preferred_provider=provider)
     except Exception as e:
         console.print(f"[bold red]Error initializing agent: {e}[/bold red]")
         sys.exit(1)
@@ -207,7 +230,7 @@ def process_csv(input_path: str,
             
             # Incremental write every 10 tickets
             if (idx + 1) % 10 == 0 or idx == total - 1:
-                output_df = pd.DataFrame(results)
+                output_df = sanitize_output_rows(results)
                 output_df.to_csv(output_path, index=False)
             
             progress.advance(task)
@@ -256,13 +279,13 @@ def print_summary(stats: dict):
     console.print(table)
 
 
-def process_single_ticket(ticket_text: str, no_context: bool = False):
+def process_single_ticket(ticket_text: str, no_context: bool = False, provider: str = None):
     """Process a single ticket from command line."""
     console.print(f"[bold cyan]Processing single ticket:[/bold cyan]\n")
     console.print(f"[dim]{ticket_text[:100]}...[/dim]\n")
     
     try:
-        agent = TriageAgent(no_context=no_context)
+        agent = TriageAgent(no_context=no_context, preferred_provider=provider)
         result = agent.process_ticket(ticket_text, "", "None")
         
         # Print result in a nice panel
@@ -314,8 +337,8 @@ Examples:
                        help="Force rebuild even if index exists")
     parser.add_argument("--no-context", action="store_true",
                        help="Skip LLM context generation during indexing (saves API calls)")
-    parser.add_argument("--provider", choices=["claude", "openai", "gemini", "auto"],
-                       default="auto", help="Preferred LLM provider for context generation (default: auto)")
+    parser.add_argument("--provider", choices=["claude", "groq", "openrouter", "gemini", "openai", "auto"],
+                       default="auto", help="Preferred LLM provider for context generation and ticket responses (default: auto)")
     parser.add_argument("--run", action="store_true",
                        help="Process all tickets from support_tickets.csv")
     parser.add_argument("--sample", action="store_true",
@@ -341,7 +364,7 @@ Examples:
     
     # Check API key for operations that need it
     # Skip check when --no-context is used (runs locally without LLM)
-    needs_api_key = not args.no_context and (args.run or args.sample or args.ticket or (args.index and not args.force))
+    needs_api_key = not args.no_context and (args.run or args.sample or args.ticket or args.index)
     
     if needs_api_key:
         if not check_api_key():
@@ -353,15 +376,18 @@ Examples:
         run_indexer(force=args.force, skip_context=args.no_context, provider=provider)
     
     elif args.run:
-        process_csv(args.input, args.output, no_context=args.no_context)
+        provider = None if args.provider == "auto" else args.provider
+        process_csv(args.input, args.output, no_context=args.no_context, provider=provider)
     
     elif args.sample:
+        provider = None if args.provider == "auto" else args.provider
         sample_input = "../support_tickets/sample_support_tickets.csv"
         sample_output = "../support_tickets/sample_output.csv"
-        process_csv(sample_input, sample_output, sample_mode=True, no_context=args.no_context)
+        process_csv(sample_input, sample_output, sample_mode=True, no_context=args.no_context, provider=provider)
     
     elif args.ticket:
-        process_single_ticket(args.ticket, no_context=args.no_context)
+        provider = None if args.provider == "auto" else args.provider
+        process_single_ticket(args.ticket, no_context=args.no_context, provider=provider)
 
 
 if __name__ == "__main__":

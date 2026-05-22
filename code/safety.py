@@ -15,13 +15,9 @@ caught by fast regex patterns, avoiding unnecessary LLM calls for obvious
 cases like "account hacked" or "unauthorized charges".
 """
 
-import os
 import re
 import json
-from typing import Dict
-
-import google.generativeai as genai
-
+from typing import Dict, Optional
 
 # Layer 1: Rule-based escalation patterns
 # These patterns indicate high-risk situations requiring human escalation
@@ -140,7 +136,7 @@ domain_keywords = {
 }
 
 
-def assess_safety(issue: str, subject: str, company: str) -> Dict:
+def assess_safety(issue: str, subject: str, company: str, llm_provider: Optional[object] = None) -> Dict:
     """
     Assess if a ticket requires escalation using two-layer approach.
     
@@ -198,12 +194,12 @@ def assess_safety(issue: str, subject: str, company: str) -> Dict:
     # === LAYER 2: LLM-based assessment ===
     # Only if no rule-based signals triggered
     
-    return _llm_safety_check(issue, subject, company)
+    return _llm_safety_check(issue, subject, company, llm_provider=llm_provider)
 
 
-def _llm_safety_check(issue: str, subject: str, company: str) -> Dict:
+def _llm_safety_check(issue: str, subject: str, company: str, llm_provider: Optional[object] = None) -> Dict:
     """
-    Layer 2: Use Gemini to assess risk for nuanced cases.
+    Layer 2: Use the configured LLM provider to assess risk for nuanced cases.
     
     This catches cases that rules miss:
     - Subtle legal threats
@@ -211,20 +207,29 @@ def _llm_safety_check(issue: str, subject: str, company: str) -> Dict:
     - Emotional distress indicators
     - Sophisticated security issues
     """
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        # If no API key, default to safe escalation
+    provider = llm_provider
+    if provider is None:
+        try:
+            from llm_provider import LLMProvider
+            provider = LLMProvider()
+        except Exception as e:
+            # If the nuanced safety layer is unavailable, fail closed.
+            return {
+                "should_escalate": True,
+                "reason": f"No safety LLM available, escalating to human review: {str(e)[:100]}",
+                "layer": None,
+                "category": "no_api"
+            }
+
+    if not provider.is_using_context():
         return {
-            "should_escalate": False,  # Without API, we can't assess, assume safe
-            "reason": "No safety API available, proceeding with standard handling",
+            "should_escalate": True,
+            "reason": "No safety LLM available, escalating to human review",
             "layer": None,
             "category": "no_api"
         }
     
     try:
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel('gemini-2.0-flash')
-        
         prompt = f"""You are a support triage safety assessor. Analyze this support ticket and decide if it requires human escalation.
 
 Reasons to escalate:
@@ -243,16 +248,7 @@ Ticket Details:
 Respond ONLY with valid JSON in this exact format:
 {{"should_escalate": true or false, "reason": "one sentence explanation", "risk_level": "low|medium|high"}}"""
 
-        response = model.generate_content(
-            prompt,
-            generation_config=genai.types.GenerationConfig(
-                temperature=0,
-                max_output_tokens=200
-            )
-        )
-        
-        # Parse JSON response
-        text = response.text.strip()
+        text = provider.generate_text(prompt, max_tokens=200).strip()
         
         # Handle markdown code blocks
         if '```json' in text:

@@ -7,7 +7,7 @@ Key Features:
 - Company/domain normalization and validation
 - Two-layer safety assessment integration
 - Hybrid document retrieval with domain filtering
-- Multi-provider LLM response generation (Claude, OpenAI, Gemini)
+- Multi-provider LLM response generation (Claude, Groq, OpenRouter, Gemini, OpenAI)
 - Local-only mode for zero-API operation
 - Comprehensive request classification (product_issue, bug, feature_request, invalid)
 - JSON validation and graceful error handling
@@ -73,7 +73,7 @@ class TriageAgent:
 
         Args:
             index_dir: Path to search index
-            preferred_provider: Preferred LLM provider ("claude", "openai", "gemini", or None for auto)
+            preferred_provider: Preferred LLM provider ("claude", "groq", "openrouter", "gemini", "openai", or None for auto)
             no_context: If True, skip LLM initialization and run locally only
         """
         self.no_context = no_context
@@ -88,7 +88,7 @@ class TriageAgent:
 
         # Initialize retriever (loads index automatically)
         print("Initializing retriever...")
-        self.retriever = HybridRetriever(index_dir=index_dir)
+        self.retriever = HybridRetriever(index_dir=index_dir, query_provider=self.llm_provider)
 
         print("Agent initialized and ready!")
     
@@ -182,38 +182,7 @@ Context from documentation (for reference):
 Respond with ONLY the category name, no other text."""
 
         try:
-            # Use LLM provider for classification
-            if hasattr(self.llm_provider.active_provider, 'client') and self.llm_provider.active_provider.client:
-                # Claude/OpenAI style
-                if hasattr(self.llm_provider.active_provider, 'model'):
-                    # Claude
-                    response = self.llm_provider.active_provider.client.messages.create(
-                        model=self.llm_provider.active_provider.model,
-                        max_tokens=50,
-                        temperature=0,
-                        messages=[{"role": "user", "content": prompt}]
-                    )
-                    classification = response.content[0].text.strip().lower()
-                else:
-                    # OpenAI
-                    response = self.llm_provider.active_provider.client.chat.completions.create(
-                        model=self.llm_provider.active_provider.model,
-                        messages=[{"role": "user", "content": prompt}],
-                        max_tokens=50,
-                        temperature=0
-                    )
-                    classification = response.choices[0].message.content.strip().lower()
-            else:
-                # Gemini style
-                import google.generativeai as genai
-                response = self.llm_provider.active_provider.gemini_model.generate_content(
-                    prompt,
-                    generation_config=genai.types.GenerationConfig(
-                        temperature=0,
-                        max_output_tokens=50
-                    )
-                )
-                classification = response.text.strip().lower()
+            classification = self.llm_provider.generate_text(prompt, max_tokens=50).strip().lower()
 
             # Normalize to valid values
             if "bug" in classification:
@@ -446,47 +415,11 @@ Rules:
 - Return ONLY the JSON object, no other text"""
 
         try:
-            # Generate response using LLM provider
-            full_prompt = f"{system_prompt}\n\n{user_message}"
-
-            # Use LLM provider for response generation
-            if hasattr(self.llm_provider.active_provider, 'client') and self.llm_provider.active_provider.client:
-                # Claude/OpenAI style
-                if hasattr(self.llm_provider.active_provider, 'model'):
-                    # Claude
-                    response = self.llm_provider.active_provider.client.messages.create(
-                        model=self.llm_provider.active_provider.model,
-                        max_tokens=800,
-                        temperature=0,
-                        messages=[
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_message}
-                        ]
-                    )
-                    response_text = response.content[0].text
-                else:
-                    # OpenAI
-                    response = self.llm_provider.active_provider.client.chat.completions.create(
-                        model=self.llm_provider.active_provider.model,
-                        messages=[
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_message}
-                        ],
-                        max_tokens=800,
-                        temperature=0
-                    )
-                    response_text = response.choices[0].message.content
-            else:
-                # Gemini style
-                import google.generativeai as genai
-                response = self.llm_provider.active_provider.gemini_model.generate_content(
-                    [system_prompt, user_message],
-                    generation_config=genai.types.GenerationConfig(
-                        temperature=0,
-                        max_output_tokens=800
-                    )
-                )
-                response_text = response.text
+            response_text = self.llm_provider.generate_text(
+                user_message,
+                system_prompt=system_prompt,
+                max_tokens=800
+            )
 
             # Parse response
             parsed = self._parse_json_response(response_text)
@@ -494,37 +427,11 @@ Rules:
             # If parsing failed, retry once with clearer instruction
             if not parsed:
                 retry_prompt = user_message + "\n\nYour previous response was not valid JSON. Return ONLY valid JSON."
-
-                if hasattr(self.llm_provider.active_provider, 'client') and self.llm_provider.active_provider.client:
-                    if hasattr(self.llm_provider.active_provider, 'model'):
-                        # Claude
-                        response = self.llm_provider.active_provider.client.messages.create(
-                            model=self.llm_provider.active_provider.model,
-                            max_tokens=800,
-                            temperature=0,
-                            messages=[{"role": "user", "content": f"{system_prompt}\n\n{retry_prompt}"}]
-                        )
-                        response_text = response.content[0].text
-                    else:
-                        # OpenAI
-                        response = self.llm_provider.active_provider.client.chat.completions.create(
-                            model=self.llm_provider.active_provider.model,
-                            messages=[{"role": "user", "content": f"{system_prompt}\n\n{retry_prompt}"}],
-                            max_tokens=800,
-                            temperature=0
-                        )
-                        response_text = response.choices[0].message.content
-                else:
-                    # Gemini
-                    import google.generativeai as genai
-                    response = self.llm_provider.active_provider.gemini_model.generate_content(
-                        [system_prompt, retry_prompt],
-                        generation_config=genai.types.GenerationConfig(
-                            temperature=0,
-                            max_output_tokens=800
-                        )
-                    )
-                    response_text = response.text
+                response_text = self.llm_provider.generate_text(
+                    retry_prompt,
+                    system_prompt=system_prompt,
+                    max_tokens=800
+                )
 
                 parsed = self._parse_json_response(response_text)
             
@@ -723,7 +630,7 @@ Rules:
         domain = self._normalize_company(company)
         
         # Step 2: Safety assessment
-        safety_result = assess_safety(issue, subject, company)
+        safety_result = assess_safety(issue, subject, company, llm_provider=self.llm_provider)
         
         if safety_result.get('should_escalate', False):
             result = self._generate_escalation_result(

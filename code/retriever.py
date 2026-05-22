@@ -18,7 +18,6 @@ precise technical terminology.
 import os
 import re
 import json
-import pickle
 from typing import List, Dict, Optional
 from pathlib import Path
 
@@ -34,34 +33,30 @@ from rank_bm25 import BM25Okapi
 # Embeddings
 from sentence_transformers import SentenceTransformer
 
-# Gemini API
-import google.generativeai as genai
-
-
 class HybridRetriever:
     """
     Hybrid retriever combining vector similarity and keyword matching.
     
     Features:
-    - Multi-query expansion using Gemini
+    - Multi-query expansion using configured LLM provider
     - Reciprocal Rank Fusion for result merging
     - Domain filtering for targeted retrieval
     """
     
     def __init__(self, 
                  index_dir: str = "./index",
-                 gemini_model: str = "gemini-2.0-flash"):
+                 query_provider=None):
         """
         Initialize the hybrid retriever.
         
         Args:
             index_dir: Path to index directory
-            gemini_model: Gemini model for query expansion
+            query_provider: Optional LLM provider for query expansion
         """
         self.index_dir = Path(index_dir).resolve()
         self.chroma_dir = self.index_dir / "chroma_db"
-        self.bm25_path = self.index_dir / "bm25_index.pkl"
-        self.meta_path = self.index_dir / "index_metadata.pkl"
+        self.bm25_path = self.index_dir / "bm25_index.json"
+        self.meta_path = self.index_dir / "index_metadata.json"
         
         # Verify index exists
         if not self._check_index_exists():
@@ -84,25 +79,21 @@ class HybridRetriever:
         
         # Load BM25 index
         print("Loading BM25 index...")
-        with open(self.bm25_path, 'rb') as f:
-            bm25_data = pickle.load(f)
-            self.bm25 = bm25_data['index']
+        with open(self.bm25_path, 'r', encoding='utf-8') as f:
+            bm25_data = json.load(f)
             self.documents = bm25_data['documents']
             self.tokenized_docs = bm25_data.get('tokenized_docs', [])
+            self.bm25 = BM25Okapi(self.tokenized_docs)
         
         # Load metadata
-        with open(self.meta_path, 'rb') as f:
-            self.metadata = pickle.load(f)
+        with open(self.meta_path, 'r', encoding='utf-8') as f:
+            self.metadata = json.load(f)
         
-        # Initialize Gemini for query expansion
-        api_key = os.environ.get("GEMINI_API_KEY")
-        if api_key:
-            genai.configure(api_key=api_key)
-            self.gemini_model_name = gemini_model
-            self.gemini = genai.GenerativeModel(self.gemini_model_name)
+        self.query_provider = query_provider
+        if self.query_provider and self.query_provider.is_using_context():
+            print(f"Query expansion provider: {self.query_provider.get_provider_name()}")
         else:
-            self.gemini = None
-            print("Warning: GEMINI_API_KEY not set. Query expansion disabled.")
+            print("Warning: No LLM query expansion provider available. Query expansion disabled.")
         
         print(f"Retriever ready: {self.metadata.get('total_chunks', '?')} chunks")
     
@@ -126,7 +117,7 @@ class HybridRetriever:
         Returns:
             List of query strings (original + 2 variants)
         """
-        if not self.gemini:
+        if not self.query_provider or not self.query_provider.is_using_context():
             # Fallback: return just the original query
             return [query]
         
@@ -138,16 +129,10 @@ Query: {query}
 Example output: ["how do I reset my password", "steps to change account password"]"""
 
         try:
-            response = self.gemini.generate_content(
-                prompt,
-                generation_config=genai.types.GenerationConfig(
-                    temperature=0.1,
-                    max_output_tokens=200
-                )
-            )
+            text = self.query_provider.generate_text(prompt, max_tokens=200)
             
             # Parse JSON response
-            text = response.text.strip()
+            text = text.strip()
             # Handle potential markdown code blocks
             if '```json' in text:
                 text = text.split('```json')[1].split('```')[0].strip()
@@ -345,7 +330,7 @@ Example output: ["how do I reset my password", "steps to change account password
             List of result dicts with 'text', 'domain', 'source_file', 'score', 'metadata'
         """
         # Step 1: Expand query if enabled
-        if expand_queries and self.gemini:
+        if expand_queries and self.query_provider and self.query_provider.is_using_context():
             queries = self._expand_query(query)
         else:
             queries = [query]
