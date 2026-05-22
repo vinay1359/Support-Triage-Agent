@@ -7,7 +7,7 @@ Key Features:
 - Sentence-aware document chunking with configurable overlap
 - Contextual retrieval: LLM generates situating context for each chunk
 - Dual indexing: ChromaDB (vector) + BM25 (keyword) for optimal retrieval
-- Multi-provider LLM support: Claude, OpenAI, Gemini, or local-only mode
+- Multi-provider LLM support: Claude, Groq, OpenRouter, Gemini, OpenAI, or local-only mode
 - Persistent caching for fast subsequent loads
 
 The contextual retrieval technique (from Anthropic research) reduces retrieval
@@ -17,7 +17,7 @@ position within the full document.
 
 import os
 import re
-import pickle
+import json
 import hashlib
 import time
 from pathlib import Path
@@ -69,7 +69,7 @@ class ContextualIndexer:
             data_dir: Path to data directory containing claude/, hackerrank/, visa/
             index_dir: Path where index files will be stored
             skip_context: If True, skip LLM context generation (saves API calls)
-            preferred_provider: Preferred LLM provider ("claude", "openai", "gemini", or None for auto)
+            preferred_provider: Preferred LLM provider ("claude", "groq", "openrouter", "gemini", "openai", or None for auto)
         """
         self.data_dir = Path(data_dir).resolve()
         self.index_dir = Path(index_dir).resolve()
@@ -78,8 +78,8 @@ class ContextualIndexer:
         
         # Create index directory
         self.chroma_dir = self.index_dir / "chroma_db"
-        self.bm25_path = self.index_dir / "bm25_index.pkl"
-        self.meta_path = self.index_dir / "index_metadata.pkl"
+        self.bm25_path = self.index_dir / "bm25_index.json"
+        self.meta_path = self.index_dir / "index_metadata.json"
         
         # Initialize embedding model (local, no API cost)
         print("Loading embedding model (local, no API cost)...")
@@ -102,7 +102,7 @@ class ContextualIndexer:
             if available_str:
                 print(f"Available LLM providers: {available_str}")
             else:
-                print("No LLM API keys found. Use --no-context or set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY")
+                print("No LLM API keys found. Use --no-context or set ANTHROPIC_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, or OPENAI_API_KEY")
         
     def _check_index_exists(self) -> bool:
         """Check if a valid index already exists."""
@@ -129,14 +129,15 @@ class ContextualIndexer:
         collection = client.get_collection(name="support_docs")
         
         print("Loading BM25 index from cache...")
-        with open(self.bm25_path, 'rb') as f:
-            bm25_data = pickle.load(f)
-            bm25 = bm25_data['index']
+        with open(self.bm25_path, 'r', encoding='utf-8') as f:
+            bm25_data = json.load(f)
             documents = bm25_data['documents']
+            tokenized_docs = bm25_data.get('tokenized_docs', [])
+            bm25 = BM25Okapi(tokenized_docs)
         
         print("Loading metadata from cache...")
-        with open(self.meta_path, 'rb') as f:
-            metadata = pickle.load(f)
+        with open(self.meta_path, 'r', encoding='utf-8') as f:
+            metadata = json.load(f)
             
         print(f"Index loaded: {metadata.get('total_chunks', 'unknown')} chunks")
         
@@ -344,8 +345,8 @@ class ContextualIndexer:
             print("\n=== Stage 3: Skipping context generation (using raw chunks) ===")
             print("Note: Use --context flag to enable Gemini context generation")
         else:
-            print("\n=== Stage 3: Generating contextual prefixes (using Gemini API) ===")
-            print("Note: This uses Gemini's free tier. Rate limits apply.")
+            print("\n=== Stage 3: Generating contextual prefixes (using configured LLM provider) ===")
+            print("Note: Free-tier providers may have rate limits.")
             print("Tip: Use --no-context to skip this step and save API calls")
 
         contextual_chunks = []
@@ -435,12 +436,11 @@ class ContextualIndexer:
         
         # Save BM25 index
         bm25_data = {
-            'index': bm25,
             'documents': contextual_chunks,
             'tokenized_docs': tokenized_docs
         }
-        with open(self.bm25_path, 'wb') as f:
-            pickle.dump(bm25_data, f)
+        with open(self.bm25_path, 'w', encoding='utf-8') as f:
+            json.dump(bm25_data, f, ensure_ascii=False)
         
         # Save metadata
         metadata = {
@@ -450,8 +450,8 @@ class ContextualIndexer:
             'llm_provider': self.llm_provider.get_provider_name() if self.llm_provider else "none",
             'using_context': self.llm_provider.is_using_context() if self.llm_provider else False
         }
-        with open(self.meta_path, 'wb') as f:
-            pickle.dump(metadata, f)
+        with open(self.meta_path, 'w', encoding='utf-8') as f:
+            json.dump(metadata, f, ensure_ascii=False, indent=2)
         
         print(f"\n=== Index build complete ===")
         print(f"Total chunks indexed: {len(contextual_chunks)}")
@@ -470,7 +470,7 @@ def main():
     parser.add_argument("--data-dir", default="../data", help="Path to data directory")
     parser.add_argument("--index-dir", default="./index", help="Path to index directory")
     parser.add_argument("--no-context", action="store_true", help="Skip LLM context generation (saves API calls)")
-    parser.add_argument("--provider", choices=["claude", "openai", "gemini", "auto"],
+    parser.add_argument("--provider", choices=["claude", "groq", "openrouter", "gemini", "openai", "auto"],
                        default="auto", help="Preferred LLM provider (default: auto-select)")
 
     args = parser.parse_args()
