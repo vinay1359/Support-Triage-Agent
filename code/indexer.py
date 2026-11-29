@@ -38,6 +38,9 @@ from rank_bm25 import BM25Okapi
 # LLM Provider (multi-API support)
 from llm_provider import LLMProvider, get_available_providers
 
+APP_DIR = Path(__file__).resolve().parent
+REPO_ROOT = APP_DIR.parent
+
 # Download required NLTK data
 try:
     nltk.data.find('tokenizers/punkt')
@@ -58,8 +61,8 @@ class ContextualIndexer:
     """
     
     def __init__(self,
-                 data_dir: str = "../data",
-                 index_dir: str = "./index",
+                 data_dir: str = None,
+                 index_dir: str = None,
                  skip_context: bool = False,
                  preferred_provider: str = None):
         """
@@ -71,8 +74,8 @@ class ContextualIndexer:
             skip_context: If True, skip LLM context generation (saves API calls)
             preferred_provider: Preferred LLM provider ("claude", "groq", "openrouter", "gemini", "openai", or None for auto)
         """
-        self.data_dir = Path(data_dir).resolve()
-        self.index_dir = Path(index_dir).resolve()
+        self.data_dir = Path(data_dir or (REPO_ROOT / "data")).resolve()
+        self.index_dir = Path(index_dir or (APP_DIR / "index")).resolve()
         self.skip_context = skip_context
         self.preferred_provider = preferred_provider
         
@@ -343,7 +346,7 @@ class ContextualIndexer:
         # Step 3: Generate contextual prefixes (optional)
         if self.skip_context:
             print("\n=== Stage 3: Skipping context generation (using raw chunks) ===")
-            print("Note: Use --context flag to enable Gemini context generation")
+            print("Note: omit --no-context to enable LLM context generation")
         else:
             print("\n=== Stage 3: Generating contextual prefixes (using configured LLM provider) ===")
             print("Note: Free-tier providers may have rate limits.")
@@ -467,8 +470,8 @@ def main():
 
     parser = argparse.ArgumentParser(description="Build support documentation index")
     parser.add_argument("--force", action="store_true", help="Force rebuild even if cache exists")
-    parser.add_argument("--data-dir", default="../data", help="Path to data directory")
-    parser.add_argument("--index-dir", default="./index", help="Path to index directory")
+    parser.add_argument("--data-dir", default=str(REPO_ROOT / "data"), help="Path to data directory")
+    parser.add_argument("--index-dir", default=str(APP_DIR / "index"), help="Path to index directory")
     parser.add_argument("--no-context", action="store_true", help="Skip LLM context generation (saves API calls)")
     parser.add_argument("--provider", choices=["claude", "groq", "openrouter", "gemini", "openai", "auto"],
                        default="auto", help="Preferred LLM provider (default: auto-select)")
@@ -477,7 +480,8 @@ def main():
 
     # Load environment variables
     from dotenv import load_dotenv
-    load_dotenv()
+    load_dotenv(APP_DIR / ".env")
+    load_dotenv(REPO_ROOT / ".env")
 
     # Map 'auto' to None for auto-selection
     preferred_provider = None if args.provider == "auto" else args.provider

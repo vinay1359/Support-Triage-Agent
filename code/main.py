@@ -41,13 +41,20 @@ from agent import TriageAgent
 # Initialize Rich console
 console = Console()
 
+APP_DIR = Path(__file__).resolve().parent
+REPO_ROOT = APP_DIR.parent
+DEFAULT_INPUT = REPO_ROOT / "support_tickets" / "support_tickets.csv"
+DEFAULT_OUTPUT = REPO_ROOT / "support_tickets" / "output.csv"
+SAMPLE_INPUT = REPO_ROOT / "support_tickets" / "sample_support_tickets.csv"
+SAMPLE_OUTPUT = REPO_ROOT / "support_tickets" / "sample_output.csv"
+
 
 CSV_FORMULA_PREFIXES = ("=", "+", "-", "@")
 
 
 def sanitize_csv_cell(value):
     """Prevent spreadsheet apps from interpreting exported text as formulas."""
-    if isinstance(value, str) and value.startswith(CSV_FORMULA_PREFIXES):
+    if isinstance(value, str) and value.lstrip().startswith(CSV_FORMULA_PREFIXES):
         return "'" + value
     return value
 
@@ -137,12 +144,16 @@ def process_csv(input_path: str,
         output_path: Path to output CSV
         sample_mode: Whether processing sample file (for display)
     """
+    input_path = Path(input_path).expanduser().resolve()
+    output_path = Path(output_path).expanduser().resolve()
+
     console.print(f"[bold cyan]Processing tickets from: {input_path}[/bold cyan]\n")
     
     # Check if input exists
-    if not Path(input_path).exists():
+    if not input_path.exists():
         console.print(f"[bold red]Error: Input file not found: {input_path}[/bold red]")
         sys.exit(1)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     
     # Read input CSV
     try:
@@ -316,7 +327,8 @@ def process_single_ticket(ticket_text: str, no_context: bool = False, provider: 
 def main():
     """Main entry point."""
     # Load environment variables
-    load_dotenv()
+    load_dotenv(APP_DIR / ".env")
+    load_dotenv(REPO_ROOT / ".env")
     
     # Parse arguments
     parser = argparse.ArgumentParser(
@@ -324,10 +336,10 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python main.py --index              # Build the search index
-  python main.py --sample             # Process sample tickets
-  python main.py --run                # Process all tickets
-  python main.py --ticket "Help me"   # Test single ticket
+  python code/main.py --index --no-context
+  python code/main.py --sample --no-context
+  python code/main.py --run --provider claude
+  python code/main.py --ticket "How do I reset my password?" --no-context
         """
     )
     
@@ -336,7 +348,7 @@ Examples:
     parser.add_argument("--force", action="store_true",
                        help="Force rebuild even if index exists")
     parser.add_argument("--no-context", action="store_true",
-                       help="Skip LLM context generation during indexing (saves API calls)")
+                       help="Run without LLM calls; uses raw chunks for indexing and local heuristics for ticket processing")
     parser.add_argument("--provider", choices=["claude", "groq", "openrouter", "gemini", "openai", "auto"],
                        default="auto", help="Preferred LLM provider for context generation and ticket responses (default: auto)")
     parser.add_argument("--run", action="store_true",
@@ -346,11 +358,11 @@ Examples:
     parser.add_argument("--ticket", type=str,
                        help="Process a single ticket text")
     parser.add_argument("--input", type=str,
-                       default="../support_tickets/support_tickets.csv",
-                       help="Input CSV path (default: ../support_tickets/support_tickets.csv)")
+                       default=None,
+                       help=f"Input CSV path (default: {DEFAULT_INPUT}; sample mode uses {SAMPLE_INPUT})")
     parser.add_argument("--output", type=str,
-                       default="../support_tickets/output.csv",
-                       help="Output CSV path (default: ../support_tickets/output.csv)")
+                       default=None,
+                       help=f"Output CSV path (default: {DEFAULT_OUTPUT}; sample mode uses {SAMPLE_OUTPUT})")
     
     args = parser.parse_args()
     
@@ -377,13 +389,22 @@ Examples:
     
     elif args.run:
         provider = None if args.provider == "auto" else args.provider
-        process_csv(args.input, args.output, no_context=args.no_context, provider=provider)
+        process_csv(
+            args.input or str(DEFAULT_INPUT),
+            args.output or str(DEFAULT_OUTPUT),
+            no_context=args.no_context,
+            provider=provider,
+        )
     
     elif args.sample:
         provider = None if args.provider == "auto" else args.provider
-        sample_input = "../support_tickets/sample_support_tickets.csv"
-        sample_output = "../support_tickets/sample_output.csv"
-        process_csv(sample_input, sample_output, sample_mode=True, no_context=args.no_context, provider=provider)
+        process_csv(
+            args.input or str(SAMPLE_INPUT),
+            args.output or str(SAMPLE_OUTPUT),
+            sample_mode=True,
+            no_context=args.no_context,
+            provider=provider,
+        )
     
     elif args.ticket:
         provider = None if args.provider == "auto" else args.provider

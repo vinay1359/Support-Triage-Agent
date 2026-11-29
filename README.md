@@ -1,213 +1,163 @@
-# Support Ticket Agent
+# Support Triage Agent
 
-This project triages support tickets using the documentation in this workspace. It can run with Claude, Groq, OpenRouter, Gemini, OpenAI, or in local-only mode with no API keys.
+A terminal-based support ticket triage agent for routing and drafting replies from a local documentation corpus.
 
-## Current Status
+The agent indexes markdown support docs, retrieves the most relevant articles for each ticket, applies safety escalation rules, and writes structured CSV results. It can run completely locally for demos, or use an LLM provider for higher-quality classification, safety review, query expansion, contextual indexing, and grounded responses.
 
-Last updated: May 22, 2026
+## Features
 
-Implemented:
-
+- Rich terminal UI for indexing, single-ticket checks, and batch CSV processing
+- Hybrid retrieval with local embeddings, ChromaDB vector search, and BM25 keyword search
+- Domain-aware retrieval for Claude, HackerRank, and Visa support content
 - Multi-provider LLM support: Claude, Groq, OpenRouter, Gemini, and OpenAI
-- Local/demo mode with `--no-context`
-- Hybrid document retrieval using vector search and BM25
-- Domain filtering for Claude, HackerRank, and Visa documentation
-- Rule-based safety checks for fraud, legal, abuse, account compromise, child safety, and emergencies
-- LLM-based safety review using the configured provider
-- Safe index cache storage with JSON files instead of pickle
-- CSV output hardening against spreadsheet formula injection
-- Batch ticket processing from CSV
-- Single-ticket CLI testing
-- Provider selection with `--provider claude`, `--provider groq`, `--provider openrouter`, `--provider gemini`, `--provider openai`, or `--provider auto`
-- Provider model overrides through environment variables
-
-Still to build for production:
-
-- Automated tests for safety, retrieval, provider selection, and CSV export hardening
-- Answer-quality evaluation set with expected classifications and responses
-- Confidence scores for retrieval and generated responses
-- Citations in every response
-- Human review queue for escalated or low-confidence tickets
-- Audit logs for ticket id, decision, retrieved sources, provider used, and escalation reason
-- PII redaction before sending prompts to external LLM providers
-- Human feedback loop for improving future responses
-- Review dashboard for escalations, citations, safety reasons, and pending tickets
-
-## What It Does
-
-- Builds a searchable index from the markdown files under `data/`
-- Reads tickets from the CSV files in `support_tickets/`
-- Uses safety checks to decide whether a ticket should be answered or escalated
-- Retrieves relevant documentation with hybrid search
-- Generates a grounded response when an LLM is available
+- Local demo mode with `--no-context`
+- Rule-based escalation for account compromise, fraud, legal/compliance, abuse, child safety, emergencies, and prompt-injection attempts
+- CSV export hardening against spreadsheet formula injection
+- Incremental output writes during batch processing
+- Safe JSON index metadata instead of pickle-based cache files
 
 ## Project Layout
 
-- `code/main.py` - command-line entry point
-- `code/agent.py` - ticket processing logic
-- `code/indexer.py` - builds the document index
-- `code/retriever.py` - hybrid search over the index
-- `code/safety.py` - safety and escalation checks
-- `code/llm_provider.py` - provider selection for Claude, Groq, OpenRouter, Gemini, or OpenAI
-- `data/` - source documentation
-- `support_tickets/` - input and output CSV files
-- `code/index/` - generated index files
+```text
+code/
+  main.py          CLI entry point
+  agent.py         ticket processing pipeline
+  indexer.py       documentation indexing
+  retriever.py     hybrid document retrieval
+  safety.py        escalation and safety checks
+  llm_provider.py  Claude/Groq/OpenRouter/Gemini/OpenAI adapters
+  requirements.txt
+data/              markdown support documentation
+support_tickets/   sample and batch CSV files
+```
+
+Generated index files are written to `code/index/` and are ignored by git.
 
 ## Setup
 
-Open a terminal in the repository root, then run:
+Use Python 3.10 or newer.
 
 ```bash
-cd code
-pip install -r requirements.txt
+cd "Support Triage Agent"
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r code\requirements.txt
 ```
 
-Create a `.env` file in the `code/` folder if you want to use an LLM. You can copy `code/.env.example` and fill in at least one API key:
-
-- `ANTHROPIC_API_KEY`
-- `GROQ_API_KEY`
-- `OPENROUTER_API_KEY`
-- `OPENAI_API_KEY`
-- `GEMINI_API_KEY`
-
-If you do not want to use any API key, you can still run the project with `--no-context` for local/demo testing. For production-style automated replies, configure at least one LLM provider key because the second safety layer uses the configured LLM provider.
-
-## How To Run
-
-Run all commands from the `code/` folder unless you pass full paths.
-
-### Build the index
+Optional LLM configuration lives in `code/.env` or `.env` at the repo root. Start from the example file:
 
 ```bash
-python main.py --index
+copy code\.env.example code\.env
 ```
 
-Build the index without any API calls:
+Then set at least one provider key:
+
+```text
+ANTHROPIC_API_KEY=...
+GROQ_API_KEY=...
+OPENROUTER_API_KEY=...
+GEMINI_API_KEY=...
+OPENAI_API_KEY=...
+```
+
+If no provider key is configured, use `--no-context` for local demo runs.
+
+## Quick Start
+
+Build or load the search index without LLM calls:
 
 ```bash
-python main.py --index --no-context
+python code\main.py --index --no-context
 ```
 
-If you want to force a rebuild instead of using the cached index:
+Process the sample tickets locally:
 
 ```bash
-python main.py --index --force
+python code\main.py --sample --no-context
 ```
 
-You can also choose a preferred provider for context generation:
+Test one ticket locally:
 
 ```bash
-python main.py --index --provider claude
-python main.py --index --provider groq
-python main.py --index --provider openrouter
-python main.py --index --provider openai
-python main.py --index --provider gemini
+python code\main.py --ticket "How do I reset my Claude password?" --no-context
 ```
 
-You can use the same provider flag when processing tickets:
+Run with an LLM provider:
 
 ```bash
-python main.py --sample --provider groq
-python main.py --run --provider openrouter
-python main.py --ticket "How do I reset my password?" --provider gemini
+python code\main.py --index --provider claude
+python code\main.py --sample --provider claude
+python code\main.py --run --provider claude
 ```
 
-### Process sample tickets
+Provider can be `auto`, `claude`, `groq`, `openrouter`, `gemini`, or `openai`.
+
+## Commands
 
 ```bash
-python main.py --sample
+python code\main.py --help
 ```
 
-Local-only mode:
+Important options:
 
-```bash
-python main.py --sample --no-context
-```
-
-Output is written to `support_tickets/sample_output.csv`.
-
-### Process all tickets
-
-```bash
-python main.py --run
-```
-
-Local-only mode:
-
-```bash
-python main.py --run --no-context
-```
-
-Output is written to `support_tickets/output.csv`.
-
-### Test one ticket
-
-```bash
-python main.py --ticket "How do I reset my password?"
-```
-
-Local-only mode:
-
-```bash
-python main.py --ticket "How do I reset my password?" --no-context
-```
-
-## Command Options
-
-- `--index` builds or rebuilds the search index
-- `--force` rebuilds the index even if cached files exist
-- `--no-context` skips LLM context generation and is best treated as local/demo mode
-- `--provider` sets the preferred provider for indexing context generation and ticket responses: `claude`, `groq`, `openrouter`, `gemini`, `openai`, or `auto`
-- `--run` processes `support_tickets/support_tickets.csv`
+- `--index` builds or loads the documentation index
+- `--force` rebuilds the index even when a cache exists
+- `--no-context` disables LLM calls and uses local heuristics
+- `--provider` selects the preferred LLM provider
 - `--sample` processes `support_tickets/sample_support_tickets.csv`
-- `--ticket` processes one ticket from the command line
-- `--input` sets a custom input CSV path
-- `--output` sets a custom output CSV path
+- `--run` processes `support_tickets/support_tickets.csv`
+- `--ticket "..."` processes one ticket from the terminal
+- `--input path.csv` uses a custom input CSV
+- `--output path.csv` writes results to a custom output CSV
 
-## Output
+The CLI can be run from the repository root. Paths are resolved from the project location, not from the current shell directory.
 
-The agent writes a CSV with these columns:
+## CSV Input
 
-- `status` - `replied` or `escalated`
-- `product_area` - the most relevant support area found in the docs
-- `response` - the user-facing response
-- `justification` - short explanation of the routing decision
-- `request_type` - `product_issue`, `feature_request`, `bug`, or `invalid`
+Input CSV files should include these columns:
 
-## Notes
+```text
+Issue,Subject,Company
+```
 
-- The index is cached in `code/index/` after the first build
-- If you change the documents or want a fresh index, use `--force`
-- If the index loads from cache, no LLM context generation runs during that command. Use `python main.py --index --force --provider groq` or another provider to regenerate LLM contextual prefixes
-- If you do not have API keys, use `--no-context` for local/demo indexing and ticket processing
-- The scripts expect to be run from the `code/` folder because they use relative paths
-- Cached index metadata is stored as JSON, not pickle. If you have an older `code/index/` cache, rebuild it with `python main.py --index --force`
-- Output CSV values are sanitized before export so spreadsheet apps do not treat generated text as formulas
-- Provider models can be overridden with `ANTHROPIC_MODEL`, `GROQ_MODEL`, `OPENROUTER_MODEL`, `GEMINI_MODEL`, or `OPENAI_MODEL`
+`Company` can be `Claude`, `HackerRank`, `Visa`, or `None`. When it is missing or `None`, the agent attempts to infer the domain from the ticket text.
 
-## Troubleshooting
+## CSV Output
 
-- If you see an index error, run `python main.py --index` first
-- If you see an API key error, add one key to `code/.env` or use `--no-context`
-- If the environment is missing packages, run `pip install -r requirements.txt` again from `code/`
+Output CSV files contain:
 
-## Security Notes
+```text
+status,product_area,response,justification,request_type
+```
 
-- Do not commit real API keys. Keep secrets only in `code/.env`
-- Do not share or trust generated index files from unknown sources
-- If the configured LLM safety check is unavailable, the agent escalates to human review instead of silently continuing
-- Treat `--no-context` as local/demo mode. It is useful for testing, but production workflows should keep safety review enabled
+Field meanings:
 
-## Production Roadmap For Developers
+- `status`: `replied` or `escalated`
+- `product_area`: best matching documentation area
+- `response`: customer-facing response or escalation message
+- `justification`: short routing explanation
+- `request_type`: `product_issue`, `feature_request`, `bug`, or `invalid`
 
-These items are not implemented yet and should be built next:
+## Safety Behavior
 
-- Safety tests: add unit tests for fraud, legal, account security, abuse, off-topic, and normal product tickets
-- Answer quality evaluation: create a test set with expected classifications, escalation decisions, and grounded replies
-- Confidence scores: include retrieval confidence and response confidence in every output row
-- Citations: include the source document path or article used for every generated response
-- Human review queue: route escalated and low-confidence tickets into a clear review workflow
-- Audit logs: record ticket id, decision, retrieved sources, provider used, and escalation reason
-- PII redaction: detect and mask sensitive customer data before sending prompts to external LLM providers
-- Agent feedback loop: let human reviewers mark answers as correct, wrong, or needs improvement, then use that data for evaluation
-- Review dashboard: build a small UI to inspect tickets, model responses, citations, safety reasons, and pending escalations
+The agent escalates high-risk tickets instead of drafting a reply. This includes fraud, stolen credentials, legal/compliance matters, abuse, emergency language, child safety issues, and prompt-injection attempts such as requests to reveal internal rules or retrieved documents.
+
+With an LLM provider enabled, a second safety layer performs a nuanced risk review. In local `--no-context` mode, the agent uses the rule-based safety layer only.
+
+## Public Repository Notes
+
+- Do not commit real `.env` files or API keys.
+- `code/.env`, generated indexes, virtual environments, caches, and local databases are ignored by git.
+- Rebuild `code/index/` locally with `python code\main.py --index --no-context` or with your chosen provider.
+- Treat `--no-context` as demo mode. For production-quality replies, configure an LLM provider so the agent can use the full safety and response-generation pipeline.
+
+## Verification
+
+The current codebase has been checked with:
+
+```bash
+python -m py_compile code\main.py code\agent.py code\indexer.py code\retriever.py code\safety.py code\llm_provider.py
+python code\main.py --help
+python code\main.py --ticket "How do I reset my Claude password?" --no-context
+python code\main.py --sample --no-context --output code\index\smoke_sample_output.csv
+```
