@@ -4,18 +4,11 @@ A terminal-based support ticket triage agent for routing and drafting replies fr
 
 The agent indexes Markdown support docs, retrieves candidate articles for each ticket, applies safety escalation rules, and writes structured CSV results. It can use local rules and excerpts for demos, or an LLM provider for classification, safety review, query expansion, contextual indexing, and draft responses.
 
-## Learning guides
-
-- [Project explained](PROJECT_EXPLAINED.md): beginner-friendly concepts, architecture diagrams, processing examples, technology choices, alternatives, and known risks.
-- [Interview questions and answers](INTERVIEW_QUESTIONS_AND_ANSWERS.md): project-specific practice for early-career, experienced, and senior interviews.
-
-The combined `PROJECT_DEEP_DIVE_AND_INTERVIEW_GUIDE.md` has been replaced by these two guides.
-
 ## Review status
 
 The 29 November 2026 review inspected source and repository files only. No tests, application runs, API calls, dependency installs, or online version checks were performed.
 
-Known issues include incomplete model-output validation, non-atomic CSV writes and index rebuilds, stale-cache detection, and missing CSV schema validation. See the [prioritized review](PROJECT_EXPLAINED.md#14-security-and-reliability-review) before using real customer data.
+Known issues include incomplete model-output validation, non-atomic CSV writes and index rebuilds, stale-cache detection, and missing CSV schema validation. Address these issues before using real customer data.
 
 `replied` means a draft was produced. `escalated` means a status was assigned. The application does not send messages or create a real helpdesk handoff.
 
