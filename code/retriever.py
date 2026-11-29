@@ -33,6 +33,8 @@ from rank_bm25 import BM25Okapi
 # Embeddings
 from sentence_transformers import SentenceTransformer
 
+APP_DIR = Path(__file__).resolve().parent
+
 class HybridRetriever:
     """
     Hybrid retriever combining vector similarity and keyword matching.
@@ -44,7 +46,7 @@ class HybridRetriever:
     """
     
     def __init__(self, 
-                 index_dir: str = "./index",
+                 index_dir: str = None,
                  query_provider=None):
         """
         Initialize the hybrid retriever.
@@ -53,7 +55,7 @@ class HybridRetriever:
             index_dir: Path to index directory
             query_provider: Optional LLM provider for query expansion
         """
-        self.index_dir = Path(index_dir).resolve()
+        self.index_dir = Path(index_dir or (APP_DIR / "index")).resolve()
         self.chroma_dir = self.index_dir / "chroma_db"
         self.bm25_path = self.index_dir / "bm25_index.json"
         self.meta_path = self.index_dir / "index_metadata.json"
@@ -377,7 +379,8 @@ def main():
     """CLI for testing retriever."""
     import argparse
     from dotenv import load_dotenv
-    load_dotenv()
+    load_dotenv(APP_DIR / ".env")
+    load_dotenv(APP_DIR.parent / ".env")
     
     parser = argparse.ArgumentParser(description="Test the hybrid retriever")
     parser.add_argument("query", help="Search query")

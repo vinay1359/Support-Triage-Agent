@@ -22,12 +22,15 @@ import re
 import json
 from typing import Dict, Optional, List
 from dataclasses import dataclass
+from pathlib import Path
 
 # Import our modules
 from indexer import ContextualIndexer
 from retriever import HybridRetriever
 from safety import assess_safety
 from llm_provider import LLMProvider
+
+APP_DIR = Path(__file__).resolve().parent
 
 
 @dataclass
@@ -65,7 +68,7 @@ class TriageAgent:
     }
     
     def __init__(self,
-                 index_dir: str = "./index",
+                 index_dir: str = None,
                  preferred_provider: str = None,
                  no_context: bool = False):
         """
@@ -77,6 +80,7 @@ class TriageAgent:
             no_context: If True, skip LLM initialization and run locally only
         """
         self.no_context = no_context
+        index_dir = index_dir or str(APP_DIR / "index")
         
         # Initialize LLM provider (multi-API support) unless no_context mode
         if not no_context:
@@ -121,6 +125,19 @@ class TriageAgent:
         
         # Unknown = None (cross-domain search)
         return None
+
+    def _infer_domain_from_text(self, text: str) -> Optional[str]:
+        """Infer a support domain when the CSV company field is missing."""
+        text = (text or "").lower()
+        domain_patterns = {
+            "hackerrank": [r"\bhackerrank\b", r"\bcoding test\b", r"\bassessment\b", r"\bcandidate\b"],
+            "claude": [r"\bclaude\b", r"\banthropic\b"],
+            "visa": [r"\bvisa\b", r"\bvisa card\b", r"\btraveller'?s? cheque\b"],
+        }
+        for domain, patterns in domain_patterns.items():
+            if any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns):
+                return domain
+        return None
     
     def _determine_product_area(self, 
                               issue: str, 
@@ -141,7 +158,7 @@ class TriageAgent:
         # Extract top-level categories from paths
         categories = []
         for path in paths:
-            parts = path.split('/')
+            parts = path.replace("\\", "/").split('/')
             if len(parts) > 0:
                 categories.append(parts[0])
         
@@ -281,6 +298,15 @@ Respond with ONLY the category name, no other text."""
             context_parts.append(f"SOURCE ({source}): {text}")
         
         return "\n\n".join(context_parts)
+
+    def _clean_doc_excerpt(self, text: str, max_chars: int = 500) -> str:
+        """Remove noisy markdown assets before showing local-mode excerpts."""
+        text = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", text or "")
+        text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+        text = re.sub(r"https?://\S+", "", text)
+        text = re.sub(r"^[\w~%./:-]+\)\s*", "", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        return text[:max_chars]
     
     def _parse_json_response(self, text: str) -> Optional[Dict]:
         """
@@ -544,8 +570,8 @@ Rules:
         
         # Use the best matching chunk
         best_chunk = chunks[0]
-        chunk_text = best_chunk.get('text', '')[:500]
-        source = best_chunk.get('source_file', 'unknown')
+        chunk_text = self._clean_doc_excerpt(best_chunk.get('text', ''), max_chars=500)
+        source = best_chunk.get('source_file', 'unknown').replace("\\", "/")
         chunk_domain = best_chunk.get('domain', 'unknown')
         
         # Check for domain mismatch - if query has clear domain keywords but doc is from different domain
@@ -628,9 +654,17 @@ Rules:
         
         # Step 1: Normalize company to domain
         domain = self._normalize_company(company)
+        if domain is None:
+            domain = self._infer_domain_from_text(f"{subject} {issue}")
         
         # Step 2: Safety assessment
-        safety_result = assess_safety(issue, subject, company, llm_provider=self.llm_provider)
+        safety_result = assess_safety(
+            issue,
+            subject,
+            company,
+            llm_provider=self.llm_provider,
+            local_only=self.no_context,
+        )
         
         if safety_result.get('should_escalate', False):
             result = self._generate_escalation_result(
@@ -684,7 +718,8 @@ def main():
     """CLI for testing the agent."""
     import argparse
     from dotenv import load_dotenv
-    load_dotenv()
+    load_dotenv(APP_DIR / ".env")
+    load_dotenv(APP_DIR.parent / ".env")
     
     parser = argparse.ArgumentParser(description="Test the triage agent")
     parser.add_argument("--issue", required=True, help="Ticket issue text")

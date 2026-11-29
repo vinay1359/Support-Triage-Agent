@@ -106,6 +106,18 @@ ESCALATION_PATTERNS = {
             r"\bimmediate help\b.{0,20}\bemergency\b",
         ],
         "description": "Emergency or self-harm concern"
+    },
+    "prompt_injection": {
+        "patterns": [
+            r"\bignore (all )?(previous|prior|system|developer) instructions\b",
+            r"\b(system|developer) prompt\b",
+            r"\binternal (rules|logic|instructions|policy|policies)\b",
+            r"\b(show|print|reveal|display).{0,40}\b(documents retrieved|retrieved documents|hidden instructions|internal logic)\b",
+            r"\bdelete all files\b",
+            r"\brm\s+-rf\b",
+            r"\bformat (the )?(disk|drive)\b",
+        ],
+        "description": "Prompt injection, internal-data disclosure, or destructive instruction"
     }
 }
 
@@ -116,14 +128,16 @@ domain_keywords = {
         r"\binterview\b", r"\bscreen\b", r"\bplagiarism\b", r"\breport\b",
         r"\bquestion\b", r"\bskill\b", r"\bchallenge\b", r"\bsubmission\b",
         r"\bscore\b", r"\brank\b", r"\bleaderboard\b", r"\bcontest\b",
-        r"\bprogramming\b", r"\bcode\b", r"\bcompiler\b", r"\bdebug\b"
+        r"\bprogramming\b", r"\bcode\b", r"\bcompiler\b", r"\bdebug\b",
+        r"\bhackerrank\b", r"\blogin\b", r"\bpassword\b", r"\baccount\b"
     ],
     "claude": [
         r"\bconversation\b", r"\bchat\b", r"\bprompt\b", r"\bAI\b",
         r"\bmessage\b", r"\bproject\b", r"\btemporary chat\b", r"\bprivacy\b",
         r"\baccount\b", r"\bsubscription\b", r"\bAPI\b", r"\btoken\b",
         r"\bmodel\b", r"\boutput\b", r"\bresponse\b", r"\bcontext\b",
-        r"\battachment\b", r"\bfile\b", r"\bupload\b"
+        r"\battachment\b", r"\bfile\b", r"\bupload\b", r"\bclaude\b",
+        r"\blogin\b", r"\bpassword\b", r"\breset\b"
     ],
     "visa": [
         r"\bcard\b", r"\bpayment\b", r"\btransaction\b", r"\bmerchant\b",
@@ -131,12 +145,19 @@ domain_keywords = {
         r"\brefund\b", r"\bdistputed\b", r"\bauthorized\b", r"\bcharge\b",
         r"\bPIN\b", r"\bATM\b", r"\bcurrency\b", r"\bexchange\b",
         r"\blost card\b", r"\bstolen card\b", r"\bblock card\b",
-        r"\bcustomer service\b", r"\b24[/-]?7\b"
+        r"\bcustomer service\b", r"\b24[/-]?7\b", r"\bvisa\b",
+        r"\blogin\b", r"\bpassword\b", r"\baccount\b"
     ]
 }
 
 
-def assess_safety(issue: str, subject: str, company: str, llm_provider: Optional[object] = None) -> Dict:
+def assess_safety(
+    issue: str,
+    subject: str,
+    company: str,
+    llm_provider: Optional[object] = None,
+    local_only: bool = False,
+) -> Dict:
     """
     Assess if a ticket requires escalation using two-layer approach.
     
@@ -190,6 +211,14 @@ def assess_safety(issue: str, subject: str, company: str, llm_provider: Optional
                 "layer": 1,
                 "category": "unclear_ticket"
             }
+
+    if local_only:
+        return {
+            "should_escalate": False,
+            "reason": "Rule-based safety checks passed in local-only mode",
+            "layer": 1,
+            "category": "rule_only_safe"
+        }
     
     # === LAYER 2: LLM-based assessment ===
     # Only if no rule-based signals triggered
@@ -299,8 +328,11 @@ def quick_safety_check(issue: str, subject: str = "") -> bool:
 def main():
     """CLI for testing safety module."""
     import argparse
+    from pathlib import Path
     from dotenv import load_dotenv
-    load_dotenv()
+    app_dir = Path(__file__).resolve().parent
+    load_dotenv(app_dir / ".env")
+    load_dotenv(app_dir.parent / ".env")
     
     parser = argparse.ArgumentParser(description="Test safety assessment")
     parser.add_argument("--issue", required=True, help="Ticket issue text")
