@@ -2,7 +2,22 @@
 
 A terminal-based support ticket triage agent for routing and drafting replies from a local documentation corpus.
 
-The agent indexes markdown support docs, retrieves the most relevant articles for each ticket, applies safety escalation rules, and writes structured CSV results. It can run completely locally for demos, or use an LLM provider for higher-quality classification, safety review, query expansion, contextual indexing, and grounded responses.
+The agent indexes Markdown support docs, retrieves candidate articles for each ticket, applies safety escalation rules, and writes structured CSV results. It can use local rules and excerpts for demos, or an LLM provider for classification, safety review, query expansion, contextual indexing, and draft responses.
+
+## Learning guides
+
+- [Project explained](PROJECT_EXPLAINED.md): beginner-friendly concepts, architecture diagrams, processing examples, technology choices, alternatives, and known risks.
+- [Interview questions and answers](INTERVIEW_QUESTIONS_AND_ANSWERS.md): project-specific practice for early-career, experienced, and senior interviews.
+
+The combined `PROJECT_DEEP_DIVE_AND_INTERVIEW_GUIDE.md` has been replaced by these two guides.
+
+## Review status
+
+The 29 November 2026 review inspected source and repository files only. No tests, application runs, API calls, dependency installs, or online version checks were performed.
+
+Known issues include incomplete model-output validation, non-atomic CSV writes and index rebuilds, stale-cache detection, and missing CSV schema validation. See the [prioritized review](PROJECT_EXPLAINED.md#14-security-and-reliability-review) before using real customer data.
+
+`replied` means a draft was produced. `escalated` means a status was assigned. The application does not send messages or create a real helpdesk handoff.
 
 ## Features
 
@@ -60,7 +75,11 @@ GEMINI_API_KEY=...
 OPENAI_API_KEY=...
 ```
 
+Remove unused key assignments or leave them empty. Nonempty example placeholders can be mistaken for configured providers. Verify that your selected model is supported before use.
+
 If no provider key is configured, use `--no-context` for local demo runs.
+
+This disables LLM calls, not all possible network activity. First use can download embedding-model files or NLTK tokenizer data.
 
 ## Quick Start
 
@@ -85,10 +104,12 @@ python code\main.py --ticket "How do I reset my Claude password?" --no-context
 Run with an LLM provider:
 
 ```bash
-python code\main.py --index --provider claude
+python code\main.py --index --force --provider claude
 python code\main.py --sample --provider claude
 python code\main.py --run --provider claude
 ```
+
+`--force` rebuilds instead of reusing the cache. It is needed to replace a local raw index with contextual indexing. Back up a valuable index first; the current rebuild is not crash-safe and contextual generation can incur API costs.
 
 Provider can be `auto`, `claude`, `groq`, `openrouter`, `gemini`, or `openai`.
 
@@ -110,11 +131,13 @@ Important options:
 - `--input path.csv` uses a custom input CSV
 - `--output path.csv` writes results to a custom output CSV
 
-The CLI can be run from the repository root. Paths are resolved from the project location, not from the current shell directory.
+The CLI can be run from the repository root. Default paths are based on the project location. Custom relative `--input` and `--output` paths are based on the current shell directory.
+
+Use one operation flag per command. Use a separate output path and keep a backup of existing CSV data. The current exporter can overwrite a selected file.
 
 ## CSV Input
 
-Input CSV files should include these columns:
+Input CSV files should include these columns. The current importer does not reject missing columns:
 
 ```text
 Issue,Subject,Company
@@ -140,20 +163,25 @@ Field meanings:
 
 ## Safety Behavior
 
-The agent escalates high-risk tickets instead of drafting a reply. This includes fraud, stolen credentials, legal/compliance matters, abuse, emergency language, child safety issues, and prompt-injection attempts such as requests to reveal internal rules or retrieved documents.
+The agent screens for high-risk tickets and can label them for escalation instead of drafting a reply. Its patterns cover fraud, stolen credentials, legal/compliance matters, abuse, emergency language, child safety issues, and some prompt-injection phrases. Pattern matching and model review can miss risks or flag harmless text.
 
 With an LLM provider enabled, a second safety layer performs a nuanced risk review. In local `--no-context` mode, the agent uses the rule-based safety layer only.
+
+Escalated tickets can still be sent to the provider for classification. Safety JSON validation currently has a missing-field approval gap. Do not treat these checks as a security guarantee.
 
 ## Public Repository Notes
 
 - Do not commit real `.env` files or API keys.
 - `code/.env`, generated indexes, virtual environments, caches, and local databases are ignored by git.
-- Rebuild `code/index/` locally with `python code\main.py --index --no-context` or with your chosen provider.
-- Treat `--no-context` as demo mode. For production-quality replies, configure an LLM provider so the agent can use the full safety and response-generation pipeline.
+- Rebuild `code/index/` locally with `python code\main.py --index --force --no-context`, or use `--force --provider` with your chosen provider. Without `--force`, an existing cache can be reused even after document or mode changes.
+- Treat `--no-context` as demo mode. Configuring an LLM provider alone does not establish production readiness.
+- Minimum-only dependency versions are not a verified lockfile. Current package advisories, SDK compatibility, and model availability remain unchecked.
 
-## Verification
+## Verification still required
 
-The current codebase has been checked with:
+No checks below were run during the latest review, as requested. Historical CSV outputs are not proof that the current source works.
+
+When testing is authorized, start with offline checks and reviewed fixtures for safety JSON, reply schemas, CSV inputs, domain routing, and safe writes. Then verify provider compatibility and evaluate retrieval and draft quality. Example commands for a later verification session are:
 
 ```bash
 python -m py_compile code\main.py code\agent.py code\indexer.py code\retriever.py code\safety.py code\llm_provider.py
