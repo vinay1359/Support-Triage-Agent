@@ -1,31 +1,18 @@
-# Core API Clients - Multi-LLM Support
-# At least one of these (or use --no-context for local-only mode)
-google-generativeai>=0.8.0      # Gemini (free tier available)
-anthropic>=0.40.0               # Claude (most reliable)
-openai>=1.0.0                   # OpenAI, Groq, and OpenRouter compatible APIs
+# Direct dependency baseline for Windows / Python 3.13.
+# Gemini, Groq, and OpenRouter use the OpenAI-compatible client.
+anthropic==0.97.0
+openai==2.33.0
+chromadb==1.4.1
+sentence-transformers==5.4.1
+rank-bm25==0.2.2
+pandas==3.0.2
+numpy==2.4.1
+tqdm==4.67.1
+rich==14.3.1
+python-dotenv==1.2.2
+nltk==3.9.4
+packaging==26.0
 
-# Vector Database
-chromadb>=0.5.0
-
-# Embeddings - Local model, completely free
-sentence-transformers>=3.0.0
-
-# BM25 for hybrid search
-rank-bm25>=0.2.2
-
-# Data processing
-pandas>=2.0.0
-numpy>=1.24.0
-
-# Validation
-pydantic>=2.0.0
-
-# Progress tracking and UI
-tqdm>=4.0.0
-rich>=13.0.0
-
-# Environment variables
-python-dotenv>=1.0.0
-
-# Text tokenization for chunking
-nltk>=3.8.0
+# Chroma's installed OpenTelemetry dependency requires this range.
+# Generate the transitive lock only after installation passes validation.
+protobuf>=5,<7

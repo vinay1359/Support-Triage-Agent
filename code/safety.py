@@ -10,9 +10,6 @@ Key Features:
 - Domain keyword detection for unclear/short ticket handling
 - Graceful degradation when LLM API unavailable
 
-The two-layer approach optimizes cost and latency: 90% of escalations are
-caught by fast regex patterns, avoiding unnecessary LLM calls for obvious
-cases like "account hacked" or "unauthorized charges".
 """
 
 import re
@@ -38,8 +35,8 @@ ESCALATION_PATTERNS = {
     "fraud_financial": {
         "patterns": [
             r"\bfraud\b",
-            r"\bunauthorized charge\b",
-            r"\bunauthorized transaction\b",
+            r"\bunauthorized charges?\b",
+            r"\bunauthorized transactions?\b",
             r"\bdid not authorize.{0,20}payment\b",
             r"\bdispute\b",
             r"\bchargeback\b",
@@ -287,10 +284,17 @@ Respond ONLY with valid JSON in this exact format:
         
         result = json.loads(text)
         
-        # Validate required fields
-        should_escalate = bool(result.get('should_escalate', False))
-        reason = result.get('reason', 'No reason provided')
-        risk_level = result.get('risk_level', 'unknown')
+        if (
+            not isinstance(result, dict)
+            or type(result.get("should_escalate")) is not bool
+            or not isinstance(result.get("reason"), str)
+            or not result["reason"].strip()
+            or result.get("risk_level") not in ("low", "medium", "high")
+        ):
+            raise ValueError("Invalid safety response schema")
+        should_escalate = result["should_escalate"] or result["risk_level"] == "high"
+        reason = result["reason"]
+        risk_level = result["risk_level"]
         
         return {
             "should_escalate": should_escalate,
