@@ -15,23 +15,13 @@ and exact keyword matching (BM25) to handle both paraphrased queries and
 precise technical terminology.
 """
 
-import os
 import re
 import json
 from typing import List, Dict, Optional
 from pathlib import Path
 
-import numpy as np
-
-# Vector Database
-import chromadb
-from chromadb.config import Settings
-
-# BM25
-from rank_bm25 import BM25Okapi
-
-# Embeddings
-from sentence_transformers import SentenceTransformer
+from runtime_assets import load_embedder
+from index_store import resolve_active, validate_generation, open_collection, validate_collection
 
 APP_DIR = Path(__file__).resolve().parent
 
@@ -56,40 +46,16 @@ class HybridRetriever:
             query_provider: Optional LLM provider for query expansion
         """
         self.index_dir = Path(index_dir or (APP_DIR / "index")).resolve()
-        self.chroma_dir = self.index_dir / "chroma_db"
-        self.bm25_path = self.index_dir / "bm25_index.json"
-        self.meta_path = self.index_dir / "index_metadata.json"
-        
-        # Verify index exists
-        if not self._check_index_exists():
-            raise ValueError(
-                f"Index not found at {self.index_dir}. "
-                "Please run indexer.py first to build the index."
-            )
-        
-        # Load embedding model
-        print("Loading embedding model...")
-        self.embedder = SentenceTransformer('all-MiniLM-L6-v2')
-        
-        # Load ChromaDB
-        print("Loading ChromaDB...")
-        self.chroma_client = chromadb.PersistentClient(
-            path=str(self.chroma_dir),
-            settings=Settings(anonymized_telemetry=False)
-        )
-        self.collection = self.chroma_client.get_collection(name="support_docs")
-        
-        # Load BM25 index
-        print("Loading BM25 index...")
-        with open(self.bm25_path, 'r', encoding='utf-8') as f:
-            bm25_data = json.load(f)
-            self.documents = bm25_data['documents']
-            self.tokenized_docs = bm25_data.get('tokenized_docs', [])
-            self.bm25 = BM25Okapi(self.tokenized_docs)
-        
-        # Load metadata
-        with open(self.meta_path, 'r', encoding='utf-8') as f:
-            self.metadata = json.load(f)
+        self.generation_dir = resolve_active(self.index_dir)
+        self.chroma_dir = self.generation_dir / "chroma_db"
+        self.bm25_path = self.generation_dir / "bm25_index.json"
+        self.meta_path = self.generation_dir / "index_metadata.json"
+        self.metadata, self.documents, self.tokenized_docs = validate_generation(self.generation_dir)
+        self.chroma_client, self.collection = open_collection(self.generation_dir)
+        validate_collection(self.collection, self.documents)
+        self.embedder = load_embedder()
+        from rank_bm25 import BM25Okapi
+        self.bm25 = BM25Okapi(self.tokenized_docs)
         
         self.query_provider = query_provider
         if self.query_provider and self.query_provider.is_using_context():
@@ -98,13 +64,6 @@ class HybridRetriever:
             print("Warning: No LLM query expansion provider available. Query expansion disabled.")
         
         print(f"Retriever ready: {self.metadata.get('total_chunks', '?')} chunks")
-    
-    def _check_index_exists(self) -> bool:
-        """Check if index files exist."""
-        return (self.chroma_dir.exists() and 
-                self.bm25_path.exists() and 
-                self.meta_path.exists() and
-                any(self.chroma_dir.iterdir()))
     
     def _expand_query(self, query: str) -> List[str]:
         """
@@ -181,7 +140,7 @@ Example output: ["how do I reset my password", "steps to change account password
         # Query ChromaDB
         results = self.collection.query(
             query_embeddings=query_embedding.tolist(),
-            n_results=top_k,
+            n_results=min(top_k, len(self.documents)),
             where=where_clause
         )
         
@@ -378,9 +337,6 @@ Example output: ["how do I reset my password", "steps to change account password
 def main():
     """CLI for testing retriever."""
     import argparse
-    from dotenv import load_dotenv
-    load_dotenv(APP_DIR / ".env")
-    load_dotenv(APP_DIR.parent / ".env")
     
     parser = argparse.ArgumentParser(description="Test the hybrid retriever")
     parser.add_argument("query", help="Search query")
@@ -391,6 +347,9 @@ def main():
                        help="Disable query expansion")
     
     args = parser.parse_args()
+    from dotenv import load_dotenv
+    load_dotenv(APP_DIR / ".env")
+    load_dotenv(APP_DIR.parent / ".env")
     
     retriever = HybridRetriever()
     results = retriever.retrieve(

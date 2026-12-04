@@ -19,12 +19,11 @@ programming with incremental saves to prevent data loss during long batch runs.
 import os
 import sys
 import argparse
+import csv
 from pathlib import Path
-from typing import Optional
-from datetime import datetime
+from tempfile import NamedTemporaryFile
 
 import pandas as pd
-from tqdm import tqdm
 from dotenv import load_dotenv
 
 # Rich for beautiful terminal output
@@ -33,10 +32,6 @@ from rich.panel import Panel
 from rich.text import Text
 from rich.table import Table
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
-
-# Import our modules
-from indexer import ContextualIndexer
-from agent import TriageAgent
 
 # Initialize Rich console
 console = Console()
@@ -50,6 +45,7 @@ SAMPLE_OUTPUT = REPO_ROOT / "support_tickets" / "sample_output.csv"
 
 
 CSV_FORMULA_PREFIXES = ("=", "+", "-", "@")
+OUTPUT_COLUMNS = ("status", "product_area", "response", "justification", "request_type")
 
 
 def sanitize_csv_cell(value):
@@ -61,8 +57,47 @@ def sanitize_csv_cell(value):
 
 def sanitize_output_rows(results: list) -> pd.DataFrame:
     """Build a CSV-safe DataFrame from result rows."""
-    output_df = pd.DataFrame(results)
+    output_df = pd.DataFrame(results, columns=OUTPUT_COLUMNS)
     return output_df.apply(lambda column: column.map(sanitize_csv_cell))
+
+
+def read_ticket_csv(path: Path) -> pd.DataFrame:
+    """Validate the complete import before initializing models or writing output."""
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream, strict=True)
+        headers = next(reader, [])
+        if "Issue" not in headers:
+            raise ValueError("CSV requires an Issue column; Subject and Company are optional.")
+        if len(set(headers)) != len(headers) or any(not name.strip() for name in headers):
+            raise ValueError("CSV headers must be unique and nonblank.")
+        rows = []
+        for row in reader:
+            if not row:
+                continue
+            if len(row) != len(headers):
+                raise ValueError(f"CSV row ending at line {reader.line_num} has the wrong number of columns.")
+            rows.append(row)
+    if not rows:
+        raise ValueError("CSV must contain at least one ticket.")
+    return pd.DataFrame(rows, columns=headers, dtype=str)
+
+
+def write_output_atomic(results: list, output_path: Path):
+    """Replace a checkpoint only after its complete CSV has reached disk."""
+    temporary = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="", dir=output_path.parent,
+            prefix=f".{output_path.name}.", suffix=".tmp", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            sanitize_output_rows(results).to_csv(stream, index=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, output_path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def print_banner():
@@ -115,9 +150,11 @@ def run_indexer(force: bool = False, skip_context: bool = False, provider: str =
     else:
         provider_str = f" using {provider}" if provider else " (auto-select)"
         console.print(f"[bold cyan]Building Search Index{provider_str}...[/bold cyan]")
-        console.print("Supports: Claude, Groq, OpenRouter, Gemini, OpenAI (with fallback to no-context)\n")
+        console.print("Supports: Claude, Groq, OpenRouter, Gemini, OpenAI\n")
 
     try:
+        from indexer import ContextualIndexer
+
         indexer = ContextualIndexer(skip_context=skip_context, preferred_provider=provider)
         collection, bm25, documents = indexer.build_index(force_rebuild=force)
 
@@ -153,23 +190,34 @@ def process_csv(input_path: str,
     if not input_path.exists():
         console.print(f"[bold red]Error: Input file not found: {input_path}[/bold red]")
         sys.exit(1)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if input_path == output_path or (output_path.exists() and os.path.samefile(input_path, output_path)):
+        console.print("[bold red]Error: Input and output must refer to different files.[/bold red]")
+        sys.exit(1)
     
     # Read input CSV
     try:
-        df = pd.read_csv(input_path)
+        df = read_ticket_csv(input_path)
         total = len(df)
         console.print(f"Loaded {total} tickets\n")
     except Exception as e:
-        console.print(f"[bold red]Error reading CSV: {e}[/bold red]")
+        console.print(f"Error reading CSV: {e}", style="bold red", markup=False)
         sys.exit(1)
     
     # Initialize agent
     try:
-        agent = TriageAgent(no_context=no_context, preferred_provider=provider)
+        from agent import TriageAgent
+
+        agent = None
+        if any(
+            row["Issue"].strip() or row.get("Subject", "").strip()
+            for _, row in df.iterrows()
+        ):
+            agent = TriageAgent(no_context=no_context, preferred_provider=provider)
     except Exception as e:
         console.print(f"[bold red]Error initializing agent: {e}[/bold red]")
         sys.exit(1)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     
     # Prepare results storage
     results = []
@@ -198,9 +246,9 @@ def process_csv(input_path: str,
         
         for idx, row in df.iterrows():
             # Get ticket info
-            issue = str(row.get('Issue', '')) if pd.notna(row.get('Issue')) else ''
-            subject = str(row.get('Subject', '')) if pd.notna(row.get('Subject')) else ''
-            company = str(row.get('Company', 'None')) if pd.notna(row.get('Company')) else 'None'
+            issue = row["Issue"]
+            subject = row.get("Subject", "")
+            company = row.get("Company", "") or "None"
             
             # Update progress description
             preview = (issue[:60] + "...") if len(issue) > 60 else issue
@@ -209,7 +257,16 @@ def process_csv(input_path: str,
             
             # Process ticket
             try:
-                result = agent.process_ticket(issue, subject, company)
+                if not issue.strip() and not subject.strip():
+                    result = {
+                        "status": "escalated",
+                        "product_area": "unknown",
+                        "response": "Please provide a support question for human review.",
+                        "justification": "Ticket issue and subject are blank.",
+                        "request_type": "invalid",
+                    }
+                else:
+                    result = agent.process_ticket(issue, subject, company)
                 
                 # Update stats
                 stats['total'] += 1
@@ -241,8 +298,7 @@ def process_csv(input_path: str,
             
             # Incremental write every 10 tickets
             if (idx + 1) % 10 == 0 or idx == total - 1:
-                output_df = sanitize_output_rows(results)
-                output_df.to_csv(output_path, index=False)
+                write_output_atomic(results, output_path)
             
             progress.advance(task)
     
@@ -296,6 +352,8 @@ def process_single_ticket(ticket_text: str, no_context: bool = False, provider: 
     console.print(f"[dim]{ticket_text[:100]}...[/dim]\n")
     
     try:
+        from agent import TriageAgent
+
         agent = TriageAgent(no_context=no_context, preferred_provider=provider)
         result = agent.process_ticket(ticket_text, "", "None")
         
@@ -326,10 +384,6 @@ def process_single_ticket(ticket_text: str, no_context: bool = False, provider: 
 
 def main():
     """Main entry point."""
-    # Load environment variables
-    load_dotenv(APP_DIR / ".env")
-    load_dotenv(REPO_ROOT / ".env")
-    
     # Parse arguments
     parser = argparse.ArgumentParser(
         description="Support Triage Agent - Multi-domain ticket intelligence",
@@ -343,19 +397,20 @@ Examples:
         """
     )
     
-    parser.add_argument("--index", action="store_true",
+    operations = parser.add_mutually_exclusive_group()
+    operations.add_argument("--index", action="store_true",
                        help="Build/rebuild the search index")
     parser.add_argument("--force", action="store_true",
                        help="Force rebuild even if index exists")
     parser.add_argument("--no-context", action="store_true",
                        help="Run without LLM calls; uses raw chunks for indexing and local heuristics for ticket processing")
     parser.add_argument("--provider", choices=["claude", "groq", "openrouter", "gemini", "openai", "auto"],
-                       default="auto", help="Preferred LLM provider for context generation and ticket responses (default: auto)")
-    parser.add_argument("--run", action="store_true",
+                       default="auto", help="LLM provider; an explicit selection never falls back to another provider (default: auto)")
+    operations.add_argument("--run", action="store_true",
                        help="Process all tickets from support_tickets.csv")
-    parser.add_argument("--sample", action="store_true",
+    operations.add_argument("--sample", action="store_true",
                        help="Process sample tickets (for testing)")
-    parser.add_argument("--ticket", type=str,
+    operations.add_argument("--ticket", type=str,
                        help="Process a single ticket text")
     parser.add_argument("--input", type=str,
                        default=None,
@@ -373,6 +428,9 @@ Examples:
     if not any([args.index, args.run, args.sample, args.ticket]):
         parser.print_help()
         sys.exit(0)
+
+    load_dotenv(APP_DIR / ".env")
+    load_dotenv(REPO_ROOT / ".env")
     
     # Check API key for operations that need it
     # Skip check when --no-context is used (runs locally without LLM)

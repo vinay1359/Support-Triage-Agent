@@ -33,6 +33,3 @@ code/index/
 code/__pycache__/
 *.sqlite
 *.db
-
-# private learning guides
-/local-notes/

@@ -240,71 +240,32 @@ class OpenRouterProvider(OpenAIProvider):
         return f"OpenRouter ({self.model})"
 
 
-class GeminiProvider(BaseLLMProvider):
-    """Google Gemini provider."""
+class GeminiProvider(OpenAIProvider):
+    """Google Gemini provider using the OpenAI-compatible API."""
     
     def __init__(self, model: str = None):
         self.model = model or os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
-        self.genai = None
-        self.gemini_model = None
+        self.client = None
         self._init_client()
     
     def _init_client(self):
-        api_key = os.environ.get("GEMINI_API_KEY")
-        if not api_key:
-            return
-
         try:
-            import google.generativeai as genai
-            genai.configure(api_key=api_key)
-            self.genai = genai
-            self.gemini_model = genai.GenerativeModel(self.model)
+            from openai import OpenAI
+            api_key = os.environ.get("GEMINI_API_KEY")
+            if api_key:
+                self.client = OpenAI(
+                    api_key=api_key,
+                    base_url="https://generativelanguage.googleapis.com/v1beta/openai/"
+                )
         except ImportError:
             pass
     
     def is_available(self) -> bool:
-        return self.gemini_model is not None and os.environ.get("GEMINI_API_KEY") is not None
+        return self.client is not None and os.environ.get("GEMINI_API_KEY") is not None
     
     def get_name(self) -> str:
         return f"Gemini ({self.model})"
     
-    def generate_context(self, full_document: str, chunk_text: str, max_retries: int = 3) -> str:
-        if not self.gemini_model:
-            return ""
-        
-        prompt = CONTEXT_PROMPT_TEMPLATE.format(document=full_document[:8000], chunk=chunk_text)
-
-        for attempt in range(max_retries):
-            try:
-                return self.generate_text(prompt, max_tokens=100).strip('"')
-                
-            except Exception as e:
-                error_str = str(e)
-                if "429" in error_str or "quota" in error_str.lower():
-                    if attempt < max_retries - 1:
-                        wait_time = (attempt + 1) * 5
-                        print(f"  Rate limit hit, waiting {wait_time}s...")
-                        time.sleep(wait_time)
-                        continue
-                print(f"  Warning: Gemini context generation failed: {e}")
-                return ""
-        return ""
-
-    def generate_text(self, prompt: str, system_prompt: Optional[str] = None, max_tokens: int = 800) -> str:
-        parts = [prompt]
-        if system_prompt:
-            parts = [system_prompt, prompt]
-
-        response = self.gemini_model.generate_content(
-            parts,
-            generation_config=self.genai.types.GenerationConfig(
-                temperature=0,
-                max_output_tokens=max_tokens
-            )
-        )
-        return response.text.strip()
-
-
 class NoContextProvider(BaseLLMProvider):
     """Fallback provider - no context generation."""
     
@@ -344,37 +305,33 @@ class LLMProvider:
         self.providers: Dict[str, BaseLLMProvider] = {}
         self.active_provider: Optional[BaseLLMProvider] = None
         
-        # Initialize all providers
-        self.providers["claude"] = ClaudeProvider()
-        self.providers["groq"] = GroqProvider()
-        self.providers["openrouter"] = OpenRouterProvider()
-        self.providers["gemini"] = GeminiProvider()
-        self.providers["openai"] = OpenAIProvider()
-        self.providers["none"] = NoContextProvider()
-        
-        # Select provider
-        if preferred and preferred in self.providers:
-            if self.providers[preferred].is_available():
-                self.active_provider = self.providers[preferred]
-            else:
-                print(f"Warning: Preferred provider '{preferred}' not available, trying others...")
-        
-        # Auto-select if no preference or preferred not available
-        if not self.active_provider:
-            self.active_provider = self._auto_select()
+        factories = {
+            "claude": ClaudeProvider,
+            "groq": GroqProvider,
+            "openrouter": OpenRouterProvider,
+            "gemini": GeminiProvider,
+            "openai": OpenAIProvider,
+            "none": NoContextProvider,
+        }
+        if preferred is not None:
+            if preferred not in factories:
+                raise ValueError(f"Unknown LLM provider: {preferred}")
+            provider = factories[preferred]()
+            if not provider.is_available():
+                raise ValueError(f"Requested LLM provider '{preferred}' is unavailable")
+            self.providers[preferred] = provider
+            self.active_provider = provider
+        else:
+            self.active_provider = self._auto_select(factories)
     
-    def _auto_select(self) -> BaseLLMProvider:
+    def _auto_select(self, factories) -> BaseLLMProvider:
         """Auto-select best available provider."""
-        priority = ["claude", "groq", "openrouter", "gemini", "openai", "none"]
-        
-        for name in priority:
-            provider = self.providers[name]
+        for name, factory in factories.items():
+            provider = factory()
             if provider.is_available():
+                self.providers[name] = provider
                 print(f"Using LLM provider: {provider.get_name()}")
                 return provider
-        
-        # Fallback to no context
-        return self.providers["none"]
     
     def generate_context(self, full_document: str, chunk_text: str, max_retries: int = 3) -> str:
         """Generate contextual prefix using active provider."""
@@ -396,11 +353,11 @@ class LLMProvider:
 def get_available_providers() -> Dict[str, bool]:
     """Check which providers are available (API keys set)."""
     return {
-        "claude": os.environ.get("ANTHROPIC_API_KEY") is not None,
-        "groq": os.environ.get("GROQ_API_KEY") is not None,
-        "openrouter": os.environ.get("OPENROUTER_API_KEY") is not None,
-        "gemini": os.environ.get("GEMINI_API_KEY") is not None,
-        "openai": os.environ.get("OPENAI_API_KEY") is not None,
+        "claude": bool(os.environ.get("ANTHROPIC_API_KEY")),
+        "groq": bool(os.environ.get("GROQ_API_KEY")),
+        "openrouter": bool(os.environ.get("OPENROUTER_API_KEY")),
+        "gemini": bool(os.environ.get("GEMINI_API_KEY")),
+        "openai": bool(os.environ.get("OPENAI_API_KEY")),
         "none": True  # Always available
     }
 

@@ -10,43 +10,24 @@ Key Features:
 - Multi-provider LLM support: Claude, Groq, OpenRouter, Gemini, OpenAI, or local-only mode
 - Persistent caching for fast subsequent loads
 
-The contextual retrieval technique (from Anthropic research) reduces retrieval
-failures by 67% by prefixing chunks with generated context explaining their
-position within the full document.
 """
 
-import os
-import re
-import json
+from __future__ import annotations
+
 import hashlib
-import time
 from pathlib import Path
 from typing import List, Dict, Tuple
-import nltk
-from tqdm import tqdm
+import uuid
 
-# NLP and Embeddings
-from sentence_transformers import SentenceTransformer
-
-# Vector Database
-import chromadb
-from chromadb.config import Settings
-
-# BM25
-from rank_bm25 import BM25Okapi
-
-# LLM Provider (multi-API support)
-from llm_provider import LLMProvider, get_available_providers
+from runtime_assets import load_embedder, require_tokenizer
+from index_store import (
+    CHUNK_TOKENS, CHUNK_OVERLAP, FORMAT_VERSION, activate, file_digest, fingerprint,
+    open_collection, resolve_active, shared_configuration, source_snapshot, tokenize,
+    validate_collection, validate_generation, write_json,
+)
 
 APP_DIR = Path(__file__).resolve().parent
 REPO_ROOT = APP_DIR.parent
-
-# Download required NLTK data
-try:
-    nltk.data.find('tokenizers/punkt')
-except LookupError:
-    nltk.download('punkt', quiet=True)
-
 
 class ContextualIndexer:
     """
@@ -79,71 +60,47 @@ class ContextualIndexer:
         self.skip_context = skip_context
         self.preferred_provider = preferred_provider
         
-        # Create index directory
-        self.chroma_dir = self.index_dir / "chroma_db"
-        self.bm25_path = self.index_dir / "bm25_index.json"
-        self.meta_path = self.index_dir / "index_metadata.json"
+        self.embedder = None
+        self.llm_provider = None
+        self.index_exists = self._has_active_manifest()
         
-        # Initialize embedding model (local, no API cost)
-        print("Loading embedding model (local, no API cost)...")
-        self.embedder = SentenceTransformer('all-MiniLM-L6-v2')
+    def _has_active_manifest(self) -> bool:
+        return (self.index_dir / "active.json").exists()
 
-        # Initialize LLM provider (multi-API support)
-        if skip_context:
-            self.llm_provider = LLMProvider(preferred="none")
-        else:
-            self.llm_provider = LLMProvider(preferred=preferred_provider)
-            print(f"Context generation: {self.llm_provider.get_provider_name()}")
-        
-        # Check for cached index
-        self.index_exists = self._check_index_exists()
+    def _pin_directory(self, directory):
+        self.generation_dir = directory
+        self.chroma_dir = directory / "chroma_db"
+        self.bm25_path = directory / "bm25_index.json"
+        self.meta_path = directory / "index_metadata.json"
 
-        # Show available providers
-        if not skip_context:
-            available = get_available_providers()
-            available_str = ", ".join([k for k, v in available.items() if v and k != "none"])
-            if available_str:
-                print(f"Available LLM providers: {available_str}")
-            else:
-                print("No LLM API keys found. Use --no-context or set ANTHROPIC_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, or OPENAI_API_KEY")
-        
-    def _check_index_exists(self) -> bool:
-        """Check if a valid index already exists."""
-        if not self.index_dir.exists():
-            return False
-        if not self.chroma_dir.exists():
-            return False
-        if not self.bm25_path.exists():
-            return False
-        if not self.meta_path.exists():
-            return False
-        # Check if non-empty
-        if not any(self.chroma_dir.iterdir()):
-            return False
-        return True
+    def _context_configuration(self):
+        if self.skip_context:
+            return {"enabled": False, "provider": "none", "model": None}
+        if self.llm_provider is None:
+            from llm_provider import LLMProvider
+            self.llm_provider = LLMProvider(preferred=self.preferred_provider)
+        if not self.llm_provider.is_using_context():
+            raise ValueError("Context generation was requested but no context provider is available. Use --no-context.")
+        active = self.llm_provider.active_provider
+        return {
+            "enabled": True,
+            "provider": self.llm_provider.get_provider_name(),
+            "model": getattr(active, "model", None),
+        }
     
-    def load_from_cache(self) -> Tuple[chromadb.Collection, BM25Okapi, List[Dict]]:
-        """Load index from disk."""
-        print("Loading ChromaDB from cache...")
-        client = chromadb.PersistentClient(
-            path=str(self.chroma_dir),
-            settings=Settings(anonymized_telemetry=False)
-        )
-        collection = client.get_collection(name="support_docs")
-        
-        print("Loading BM25 index from cache...")
-        with open(self.bm25_path, 'r', encoding='utf-8') as f:
-            bm25_data = json.load(f)
-            documents = bm25_data['documents']
-            tokenized_docs = bm25_data.get('tokenized_docs', [])
-            bm25 = BM25Okapi(tokenized_docs)
-        
-        print("Loading metadata from cache...")
-        with open(self.meta_path, 'r', encoding='utf-8') as f:
-            metadata = json.load(f)
-            
-        print(f"Index loaded: {metadata.get('total_chunks', 'unknown')} chunks")
-        
+    def load_from_cache(self) -> Tuple[object, object, List[Dict]]:
+        """Resolve once and validate before loading any model or database."""
+        directory = resolve_active(self.index_dir)
+        metadata, documents, tokens = validate_generation(directory, self.data_dir)
+        if metadata["configuration"]["context"]["enabled"] != (not self.skip_context):
+            raise ValueError("Cached context mode differs from the requested build. Rebuild with --force.")
+        if metadata["configuration"]["context"] != self._context_configuration():
+            raise ValueError("Cached context provider/model differs. Rebuild with --force.")
+        self._pin_directory(directory)
+        self.chroma_client, collection = open_collection(directory)
+        validate_collection(collection, documents)
+        from rank_bm25 import BM25Okapi
+        bm25 = BM25Okapi(tokens)
         return collection, bm25, documents
     
     def _read_markdown_files(self, domain: str) -> List[Dict]:
@@ -156,42 +113,10 @@ class ContextualIndexer:
         Returns:
             List of dicts with 'path', 'content', 'domain', 'relative_path'
         """
-        domain_dir = self.data_dir / domain
-        if not domain_dir.exists():
-            print(f"Warning: Directory not found: {domain_dir}")
-            return []
-        
-        documents = []
-        md_files = list(domain_dir.rglob("*.md"))
-        
-        print(f"Found {len(md_files)} markdown files in {domain}/")
-        
-        for md_file in md_files:
-            try:
-                with open(md_file, 'r', encoding='utf-8') as f:
-                    content = f.read()
-                
-                # Skip empty files
-                if not content.strip():
-                    continue
-                    
-                # Calculate relative path for metadata
-                relative_path = md_file.relative_to(domain_dir)
-                
-                documents.append({
-                    'path': str(md_file),
-                    'content': content,
-                    'domain': domain,
-                    'relative_path': str(relative_path),
-                    'filename': md_file.name
-                })
-            except Exception as e:
-                print(f"Error reading {md_file}: {e}")
-                continue
-        
-        return documents
+        _, documents = source_snapshot(self.data_dir)
+        return [doc for doc in documents if doc["domain"] == domain]
     
-    def _chunk_document(self, doc: Dict, target_tokens: int = 400, overlap_pct: float = 0.15) -> List[Dict]:
+    def _chunk_document(self, doc: Dict, target_tokens: int = CHUNK_TOKENS, overlap_pct: float = CHUNK_OVERLAP) -> List[Dict]:
         """
         Chunk a document into segments with sentence-aware splitting.
         
@@ -227,7 +152,7 @@ class ContextualIndexer:
             
             # If paragraph itself is too long, split into sentences
             if para_len > target_chars * 1.5:
-                sentences = nltk.sent_tokenize(para)
+                sentences = require_tokenizer().sent_tokenize(para)
                 for sent in sentences:
                     sent_len = len(sent)
                     
@@ -244,7 +169,7 @@ class ContextualIndexer:
                         # Start new chunk with overlap
                         overlap_text = chunk_text[-overlap_chars:] if len(chunk_text) > overlap_chars else chunk_text
                         # Get last sentences that fit in overlap
-                        overlap_sentences = nltk.sent_tokenize(overlap_text)
+                        overlap_sentences = require_tokenizer().sent_tokenize(overlap_text)
                         current_chunk = overlap_sentences[-2:] if len(overlap_sentences) > 1 else overlap_sentences
                         current_length = sum(len(s) for s in current_chunk)
                     
@@ -285,9 +210,6 @@ class ContextualIndexer:
         """
         Generate contextual prefix for a chunk using configured LLM provider.
 
-        This implements Anthropic's Contextual Retrieval technique which reduces
-        retrieval failures by 67% by situating chunks within the full document.
-
         Args:
             full_document: Complete document text
             chunk_text: The specific chunk to contextualize
@@ -304,7 +226,7 @@ class ContextualIndexer:
         content = f"{chunk['domain']}:{chunk['source_file']}:{chunk['text'][:200]}:{index}"
         return hashlib.md5(content.encode()).hexdigest()
     
-    def build_index(self, force_rebuild: bool = False) -> Tuple[chromadb.Collection, BM25Okapi, List[Dict]]:
+    def build_index(self, force_rebuild: bool = False) -> Tuple[object, object, List[Dict]]:
         """
         Build or load the complete search index.
         
@@ -314,55 +236,35 @@ class ContextualIndexer:
         Returns:
             Tuple of (ChromaDB collection, BM25 index, document list)
         """
-        # Check for cached index
-        if not force_rebuild and self.index_exists:
-            print("Index loaded from cache.")
-            return self.load_from_cache()
-        
-        print("Building new index...")
-        self.index_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Step 1: Read all documents
-        print("\n=== Stage 1: Reading documents ===")
-        all_docs = []
-        for domain in ['claude', 'hackerrank', 'visa']:
-            docs = self._read_markdown_files(domain)
-            all_docs.extend(docs)
-        
-        print(f"Total documents: {len(all_docs)}")
-        
-        # Step 2: Chunk documents
-        print("\n=== Stage 2: Chunking documents ===")
+        if not force_rebuild and self._has_active_manifest():
+            try:
+                return self.load_from_cache()
+            except ValueError as error:
+                print(f"Cached index cannot be reused: {error} Building a replacement generation.")
+        source_fingerprint, all_docs = source_snapshot(self.data_dir)
+        configuration = {
+            "shared": shared_configuration(),
+            "context": self._context_configuration(),
+        }
+        require_tokenizer()
         all_chunks = []
-        for doc in tqdm(all_docs, desc="Chunking"):
+        for doc in all_docs:
             chunks = self._chunk_document(doc)
-            # Add full document reference to each chunk for context generation
             for chunk in chunks:
                 chunk['full_document'] = doc['content']
             all_chunks.extend(chunks)
-        
-        print(f"Total chunks: {len(all_chunks)}")
-        
-        # Step 3: Generate contextual prefixes (optional)
-        if self.skip_context:
-            print("\n=== Stage 3: Skipping context generation (using raw chunks) ===")
-            print("Note: omit --no-context to enable LLM context generation")
-        else:
-            print("\n=== Stage 3: Generating contextual prefixes (using configured LLM provider) ===")
-            print("Note: Free-tier providers may have rate limits.")
-            print("Tip: Use --no-context to skip this step and save API calls")
-
+        if not all_chunks:
+            raise ValueError("Source corpus has no nonempty chunks; no index was activated.")
         contextual_chunks = []
-        for idx, chunk in enumerate(tqdm(all_chunks, desc="Processing chunks")):
+        for idx, chunk in enumerate(all_chunks):
             if self.skip_context:
                 context = ""
                 contextual_text = chunk['text']
             else:
                 context = self._generate_context(chunk['full_document'], chunk['text'])
-                if context:
-                    contextual_text = context + "\n\n" + chunk['text']
-                else:
-                    contextual_text = chunk['text']
+                if not isinstance(context, str) or not context.strip():
+                    raise ValueError("Context generation failed; no index was activated. Retry or use --no-context.")
+                contextual_text = context + "\n\n" + chunk['text']
 
             chunk_id = self._get_chunk_id(chunk, idx)
             contextual_chunks.append({
@@ -375,30 +277,17 @@ class ContextualIndexer:
                 'filename': chunk['filename']
             })
         
-        # Step 4: Generate embeddings and store in ChromaDB
-        print("\n=== Stage 4: Embedding and storing in ChromaDB ===")
-        print("Embedding model: all-MiniLM-L6-v2 (local, no API cost)")
-        
-        # Initialize ChromaDB
-        client = chromadb.PersistentClient(
-            path=str(self.chroma_dir),
-            settings=Settings(anonymized_telemetry=False)
-        )
-        
-        # Create or get collection
-        try:
-            client.delete_collection(name="support_docs")
-        except:
-            pass
-        
-        collection = client.create_collection(
-            name="support_docs",
-            metadata={"description": "Support documentation with contextual retrieval"}
-        )
-        
-        # Batch process embeddings
+        from rank_bm25 import BM25Okapi
+        tokenized_docs = [tokenize(chunk["text"]) for chunk in contextual_chunks]
+        if not all(tokenized_docs):
+            raise ValueError("A source chunk has no searchable tokens; no index was activated.")
+        bm25 = BM25Okapi(tokenized_docs)
+        self.embedder = load_embedder()
+        directory = self.index_dir / "generations" / uuid.uuid4().hex
+        directory.mkdir(parents=True)
+        client, collection = open_collection(directory, create=True)
         batch_size = 100
-        for i in tqdm(range(0, len(contextual_chunks), batch_size), desc="Embedding"):
+        for i in range(0, len(contextual_chunks), batch_size):
             batch = contextual_chunks[i:i+batch_size]
             
             # Generate embeddings
@@ -423,44 +312,33 @@ class ContextualIndexer:
                 documents=documents
             )
         
-        # Step 5: Build BM25 index
-        print("\n=== Stage 5: Building BM25 index ===")
-        
-        # Tokenize for BM25 (simple whitespace tokenization)
-        tokenized_docs = []
-        for chunk in contextual_chunks:
-            # Simple tokenization: lowercase, remove punctuation, split
-            text = chunk['text'].lower()
-            text = re.sub(r'[^\w\s]', ' ', text)
-            tokens = text.split()
-            tokenized_docs.append(tokens)
-        
-        bm25 = BM25Okapi(tokenized_docs)
-        
-        # Save BM25 index
         bm25_data = {
             'documents': contextual_chunks,
             'tokenized_docs': tokenized_docs
         }
-        with open(self.bm25_path, 'w', encoding='utf-8') as f:
-            json.dump(bm25_data, f, ensure_ascii=False)
-        
-        # Save metadata
+        write_json(directory / "bm25_index.json", bm25_data)
         metadata = {
+            'format': FORMAT_VERSION,
+            'generation': directory.name,
             'total_chunks': len(contextual_chunks),
-            'domains': list(set(c['domain'] for c in contextual_chunks)),
-            'embedding_model': 'all-MiniLM-L6-v2',
-            'llm_provider': self.llm_provider.get_provider_name() if self.llm_provider else "none",
-            'using_context': self.llm_provider.is_using_context() if self.llm_provider else False
+            'domains': sorted(set(c['domain'] for c in contextual_chunks)),
+            'embedding_model': configuration["shared"]["embedding"]["model"],
+            'llm_provider': configuration["context"]["provider"],
+            'using_context': configuration["context"]["enabled"],
+            'configuration': configuration,
+            'configuration_fingerprint': fingerprint(configuration),
+            'source_root': str(self.data_dir),
+            'source_fingerprint': source_fingerprint,
+            'bm25_sha256': file_digest(directory / "bm25_index.json"),
         }
-        with open(self.meta_path, 'w', encoding='utf-8') as f:
-            json.dump(metadata, f, ensure_ascii=False, indent=2)
-        
-        print(f"\n=== Index build complete ===")
-        print(f"Total chunks indexed: {len(contextual_chunks)}")
-        print(f"ChromaDB location: {self.chroma_dir}")
-        print(f"BM25 index: {self.bm25_path}")
-        
+        write_json(directory / "index_metadata.json", metadata)
+        validate_collection(collection, contextual_chunks)
+        validate_generation(directory, self.data_dir)
+        activate(self.index_dir, directory)
+        self._pin_directory(directory)
+        self.chroma_client = client
+        self.index_exists = True
+        print(f"Activated generation {directory.name}: {len(contextual_chunks)} chunks")
         return collection, bm25, contextual_chunks
 
 

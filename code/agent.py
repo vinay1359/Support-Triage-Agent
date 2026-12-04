@@ -17,7 +17,6 @@ retrieve documentation, generate response. Supports both LLM-powered and
 local-only operation modes for maximum flexibility.
 """
 
-import os
 import re
 import json
 from typing import Dict, Optional, List
@@ -25,8 +24,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Import our modules
-from indexer import ContextualIndexer
-from retriever import HybridRetriever
 from safety import assess_safety
 from llm_provider import LLMProvider
 
@@ -91,6 +88,8 @@ class TriageAgent:
             print("Using local mode (no LLM)")
 
         # Initialize retriever (loads index automatically)
+        from retriever import HybridRetriever
+
         print("Initializing retriever...")
         self.retriever = HybridRetriever(index_dir=index_dir, query_provider=self.llm_provider)
 
@@ -111,33 +110,21 @@ class TriageAgent:
         
         company_clean = company.lower().strip()
         
-        # Map to domain
-        if company_clean in self.COMPANY_MAP:
-            return self.COMPANY_MAP[company_clean]
-        
-        # Handle variations
-        if "hackerrank" in company_clean:
-            return "hackerrank"
-        if "claude" in company_clean:
-            return "claude"
-        if "visa" in company_clean:
-            return "visa"
-        
-        # Unknown = None (cross-domain search)
-        return None
+        return self.COMPANY_MAP.get(company_clean)
 
     def _infer_domain_from_text(self, text: str) -> Optional[str]:
         """Infer a support domain when the CSV company field is missing."""
-        text = (text or "").lower()
-        domain_patterns = {
-            "hackerrank": [r"\bhackerrank\b", r"\bcoding test\b", r"\bassessment\b", r"\bcandidate\b"],
-            "claude": [r"\bclaude\b", r"\banthropic\b"],
-            "visa": [r"\bvisa\b", r"\bvisa card\b", r"\btraveller'?s? cheque\b"],
+        domains = self._mentioned_domains(text)
+        return next(iter(domains)) if len(domains) == 1 else None
+
+    def _mentioned_domains(self, text: str) -> set:
+        patterns = {
+            "hackerrank": r"\bhackerrank\b",
+            "claude": r"\b(?:claude|anthropic)\b",
+            "visa": r"\bvisa\b",
         }
-        for domain, patterns in domain_patterns.items():
-            if any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns):
-                return domain
-        return None
+        return {domain for domain, pattern in patterns.items()
+                if re.search(pattern, text or "", re.IGNORECASE)}
     
     def _determine_product_area(self, 
                               issue: str, 
@@ -160,7 +147,8 @@ class TriageAgent:
         for path in paths:
             parts = path.replace("\\", "/").split('/')
             if len(parts) > 0:
-                categories.append(parts[0])
+                if parts[0].strip():
+                    categories.append(parts[0])
         
         # Get most common category
         if categories:
@@ -169,52 +157,6 @@ class TriageAgent:
             return most_common
         
         return "general"
-    
-    def _classify_request_type(self, 
-                             issue: str, 
-                             subject: str,
-                             retrieved_context: str) -> str:
-        """
-        Classify the request type using LLM or local heuristics.
-        
-        Determines if this is a product_issue, feature_request, bug, or invalid.
-        """
-        # Local-only classification for no_context mode
-        if self.no_context or not self.llm_provider:
-            return self._classify_request_type_local(issue, subject)
-        
-        prompt = f"""Classify this support ticket into one of these categories:
-- "product_issue": User needs help using a feature, understanding functionality, or troubleshooting
-- "feature_request": User is asking for new functionality or improvements
-- "bug": User reports something broken, not working as expected, or errors
-- "invalid": Ticket is spam, off-topic, irrelevant, or unanswerable
-
-Ticket:
-Subject: {subject}
-Issue: {issue}
-
-Context from documentation (for reference):
-{retrieved_context[:500]}
-
-Respond with ONLY the category name, no other text."""
-
-        try:
-            classification = self.llm_provider.generate_text(prompt, max_tokens=50).strip().lower()
-
-            # Normalize to valid values
-            if "bug" in classification:
-                return "bug"
-            elif "feature" in classification:
-                return "feature_request"
-            elif "invalid" in classification or "spam" in classification:
-                return "invalid"
-            else:
-                return "product_issue"
-
-        except Exception as e:
-            print(f"Warning: Classification failed: {e}")
-            # Default to product_issue if classification fails
-            return "product_issue"
     
     def _classify_request_type_local(self, issue: str, subject: str, company: str = "None") -> str:
         """
@@ -228,16 +170,16 @@ Respond with ONLY the category name, no other text."""
             # Entertainment/pop culture
             r'\bactor\b.*\b(movie|film|iron man|batman|marvel|dc)',
             r'\b(movie|film)\b.*\b(actor|actress|director)',
-            r'\b(weather|sports|game|score)\b',
+            r'\b(weather|sports)\b',
             r'\b(football|basketball|cricket|soccer)\b',
             r'\b(news|politics|election)\b',
             # General knowledge questions
             r'\bwho (is|was|are|were)\b.*\b(president|king|queen|actor|celebrity)',
             r'\bwhat is\b.*\b(capital|population|weather)\b',
-            r'\bhow (old|tall|much|many)\b',
+            r'\bhow (old|tall)\b.*\b(actor|celebrity|president)\b',
             # Malicious/irrelevant
             r'\b(hack|crack|password|bypass)\b.*\b(github|facebook|instagram)\b',
-            r'\b(free|download)\b.*\b(movie|song|software)\b',
+            r'\b(free|download)\b.*\b(movie|song)\b',
         ]
         
         for pattern in invalid_indicators:
@@ -245,7 +187,7 @@ Respond with ONLY the category name, no other text."""
                 return "invalid"
         
         # Check if company is None and query has no support-related keywords
-        if company == "None" or not company:
+        if not company or company.strip().lower() == "none":
             # Check if this looks like a support query
             support_keywords = [
                 'help', 'issue', 'problem', 'error', 'not working', 'broken',
@@ -260,18 +202,23 @@ Respond with ONLY the category name, no other text."""
                 return "invalid"
         
         # Check for bug indicators
-        bug_keywords = ['bug', 'error', 'broken', 'not working', 'fails', 'crash', 
-                       'exception', 'issue', 'problem', 'wrong', 'incorrect', 'down', 'site']
-        for kw in bug_keywords:
-            if kw in text:
+        bug_patterns = [
+            r"\b(bug|errors?|broken|not working|fails?|crash(?:es|ed)?|exception|wrong|incorrect)\b",
+            r"\b(site|service|website|claude|hackerrank)\s+(?:is\s+)?down\b",
+        ]
+        for pattern in bug_patterns:
+            if re.search(pattern, text):
                 return "bug"
         
         # Check for feature request indicators
-        feature_keywords = ['feature', 'add', 'support', 'implement', 'would like', 
-                           'request', 'enhancement', 'improve', 'suggestion', 'need ability',
-                           'best practice', 'should i create']
-        for kw in feature_keywords:
-            if kw in text:
+        feature_patterns = [
+            r"\b(feature request|new feature|enhancement|suggestion)\b",
+            r"\b(?:please|could you|can you|would you)\s+(?:add|implement|support|improve)\b",
+            r"\b(?:request|suggest|propose)\s+(?:a|an|the|adding|new)\b",
+            r"\b(?:would like|need)\s+(?:the\s+)?(?:ability|a new feature)\b",
+        ]
+        for pattern in feature_patterns:
+            if re.search(pattern, text):
                 return "feature_request"
         
         # Default to product_issue
@@ -318,24 +265,13 @@ Respond with ONLY the category name, no other text."""
         Returns:
             Parsed dict or None
         """
-        # Clean up text
         text = text.strip()
-        
-        # Handle markdown code blocks
-        if '```json' in text:
-            text = text.split('```json')[1].split('```')[0].strip()
-        elif '```' in text:
-            text = text.split('```')[1].split('```')[0].strip()
-        
-        # Try to find JSON object
+        fenced = re.fullmatch(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
+        if fenced:
+            text = fenced.group(1)
         try:
-            # Look for JSON pattern
-            match = re.search(r'\{[\s\S]*\}', text)
-            if match:
-                json_str = match.group(0)
-                return json.loads(json_str)
-            else:
-                return json.loads(text)
+            parsed = json.loads(text)
+            return parsed if isinstance(parsed, dict) else None
         except json.JSONDecodeError:
             return None
     
@@ -349,10 +285,11 @@ Respond with ONLY the category name, no other text."""
         Returns:
             True if valid, False otherwise
         """
-        # Check required fields
+        if not isinstance(result, dict):
+            return False
         required = ['status', 'product_area', 'response', 'justification', 'request_type']
         for field in required:
-            if field not in result:
+            if not isinstance(result.get(field), str) or not result[field].strip():
                 return False
         
         # Check status
@@ -376,7 +313,7 @@ Respond with ONLY the category name, no other text."""
         Even for escalations, we try to determine product_area and request_type.
         """
         # Quick classification for escalated tickets
-        request_type = self._classify_request_type(issue, subject, "")
+        request_type = self._classify_request_type_local(issue, subject, company)
         
         return TriageResult(
             status="escalated",
@@ -409,7 +346,7 @@ Respond with ONLY the category name, no other text."""
                 issue, subject, company, product_area, chunks, context, domain
             )
         
-        system_prompt = f"""You are a precise, grounded support triage agent for {company} support.
+        system_prompt = """You are a precise, grounded support triage agent.
 You ONLY use information from the provided support corpus.
 You NEVER invent policies, features, or steps not found in the corpus.
 You are concise, helpful, and professional.
@@ -450,9 +387,8 @@ Rules:
             # Parse response
             parsed = self._parse_json_response(response_text)
 
-            # If parsing failed, retry once with clearer instruction
-            if not parsed:
-                retry_prompt = user_message + "\n\nYour previous response was not valid JSON. Return ONLY valid JSON."
+            if not self._validate_result(parsed):
+                retry_prompt = user_message + "\n\nYour previous response was not valid. Return ONLY JSON with all five nonblank string fields and the specified enum values."
                 response_text = self.llm_provider.generate_text(
                     retry_prompt,
                     system_prompt=system_prompt,
@@ -462,7 +398,7 @@ Rules:
                 parsed = self._parse_json_response(response_text)
             
             # If still failed, create fallback
-            if not parsed:
+            if not self._validate_result(parsed):
                 return TriageResult(
                     status="escalated",
                     product_area=product_area,
@@ -471,20 +407,12 @@ Rules:
                     request_type="product_issue"
                 )
             
-            # Validate
-            if not self._validate_result(parsed):
-                # Fix any invalid values
-                if parsed.get('status') not in self.VALID_STATUSES:
-                    parsed['status'] = 'escalated'
-                if parsed.get('request_type') not in self.VALID_REQUEST_TYPES:
-                    parsed['request_type'] = 'product_issue'
-            
             return TriageResult(
-                status=parsed.get('status', 'escalated'),
-                product_area=parsed.get('product_area', product_area),
-                response=parsed.get('response', 'Escalating to human support.'),
-                justification=parsed.get('justification', 'Generated by agent'),
-                request_type=parsed.get('request_type', 'product_issue')
+                status=parsed['status'],
+                product_area=product_area,
+                response=parsed['response'],
+                justification=parsed['justification'],
+                request_type=parsed['request_type']
             )
             
         except Exception as e:
@@ -508,10 +436,7 @@ Rules:
         """
         Generate response using local heuristics (no LLM).
         
-        Improved version with domain filtering and better escalation logic.
         """
-        import re
-        
         # Get request type
         request_type = self._classify_request_type_local(issue, subject, company)
         
@@ -535,7 +460,6 @@ Rules:
         
         # Check if query has domain keywords
         has_domain_keyword = False
-        query_domain = None
         if domain and domain in domain_keywords:
             for kw in domain_keywords[domain]:
                 if kw in full_text:
@@ -543,11 +467,10 @@ Rules:
                     break
         else:
             # Check all domains
-            for dom, keywords in domain_keywords.items():
+            for keywords in domain_keywords.values():
                 for kw in keywords:
                     if kw in full_text:
                         has_domain_keyword = True
-                        query_domain = dom
                         break
                 if has_domain_keyword:
                     break
@@ -562,24 +485,11 @@ Rules:
                 request_type=request_type
             )
         
-        # Filter chunks by domain if domain is specified
-        if domain:
-            filtered_chunks = [c for c in chunks if c.get('domain') == domain]
-            if filtered_chunks:
-                chunks = filtered_chunks
-        
         # Use the best matching chunk
         best_chunk = chunks[0]
+        product_area = self._determine_product_area(issue, subject, company, [best_chunk])
         chunk_text = self._clean_doc_excerpt(best_chunk.get('text', ''), max_chars=500)
         source = best_chunk.get('source_file', 'unknown').replace("\\", "/")
-        chunk_domain = best_chunk.get('domain', 'unknown')
-        
-        # Check for domain mismatch - if query has clear domain keywords but doc is from different domain
-        domain_mismatch = False
-        if query_domain and chunk_domain != query_domain:
-            # Check if this is a strong mismatch
-            if domain and chunk_domain != domain:
-                domain_mismatch = True
         
         # Calculate relevance score based on keyword overlap
         query_words = set(re.findall(r'\b\w+\b', full_text))
@@ -593,10 +503,7 @@ Rules:
         should_escalate = False
         escalation_reason = ""
         
-        if domain_mismatch:
-            should_escalate = True
-            escalation_reason = f"Retrieved document from wrong domain ({chunk_domain} vs expected {domain or query_domain})"
-        elif overlap < 0.05:  # Less than 5% keyword overlap
+        if overlap < 0.05:  # Less than 5% keyword overlap
             should_escalate = True
             escalation_reason = "Retrieved content has low relevance to the query"
         elif len(chunk_text) < 150:
@@ -648,12 +555,27 @@ Rules:
             Dict with status, product_area, response, justification, request_type
         """
         # Normalize inputs
-        issue = issue or ""
-        subject = subject or ""
+        issue = (issue or "").strip()
+        subject = (subject or "").strip()
         company = company or "None"
+
+        if not issue and not subject:
+            return {
+                "status": "escalated",
+                "product_area": "unknown",
+                "response": "Please provide a ticket description for human review.",
+                "justification": "Ticket subject and issue are blank",
+                "request_type": "invalid",
+            }
         
         # Step 1: Normalize company to domain
         domain = self._normalize_company(company)
+        mentioned_domains = self._mentioned_domains(f"{company} {subject} {issue}")
+        if len(mentioned_domains) > 1:
+            result = self._generate_escalation_result(
+                issue, subject, company, "Conflicting support brands require human review"
+            )
+            return vars(result)
         if domain is None:
             domain = self._infer_domain_from_text(f"{subject} {issue}")
         
@@ -685,6 +607,8 @@ Rules:
             top_k=8,
             expand_queries=True
         )
+        if domain:
+            chunks = [chunk for chunk in chunks if chunk.get("domain") == domain]
         
         # If no relevant docs found, escalate
         if not chunks:
